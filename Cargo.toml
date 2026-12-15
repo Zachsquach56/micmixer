@@ -1,6 +1,6 @@
 [package]
 name = "micmixer"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 description = "Per-app volume mixer with mic control and a virtual mic for calls (Linux + Windows)"
 license = "GPL-3.0-only"
@@ -33,6 +33,7 @@ windows = { version = "*", features = [
     "Win32_System_Variant",
     "Win32_System_Threading",
     "Win32_Devices_FunctionDiscovery",
+    "Win32_UI_Shell",
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_Storage_FileSystem",
     "Win32_Media_KernelStreaming",

@@ -204,7 +204,7 @@ impl Bridge {
             if origin.starts_with("chrome-extension://") {
                 Ok(resp)
             } else {
-                let mut r = ErrorResponse::new(Some("only the MicMixer browser extension may connect".into()));
+                let mut r = ErrorResponse::new(Some("only the Tab and App Mixer browser extension may connect".into()));
                 *r.status_mut() = tungstenite::http::StatusCode::FORBIDDEN;
                 Err(r)
             }

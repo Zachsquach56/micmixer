@@ -26,7 +26,7 @@ impl Default for Caps {
             app_max: 150.0,
             mic_max: 150.0,
             mix_max: 150.0,
-            vmic_device: "MicMixer Virtual Mic".into(),
+            vmic_device: "Tab and App Mixer Virtual Mic".into(),
             vmic_install_url: None,
         }
     }

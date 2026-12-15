@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=MicMixer
+Name=Tab and App Mixer
 GenericName=Per-app volume mixer and virtual mic
 Comment=Control each app's volume and your microphone, and send chosen apps into calls
 Exec=micmixer

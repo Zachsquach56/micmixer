@@ -2,12 +2,12 @@
 
 | File | For |
 |---|---|
-| **MicMixer-Setup.exe** | **Windows 10 (2004+) / 11: start here.** A setup wizard: installs MicMixer (no admin needed), adds Start menu/desktop shortcuts and an uninstaller, can start it with Windows, and helps you get the free VB-CABLE driver for the virtual mic. SmartScreen may warn because it isn't code-signed: **More info → Run anyway**. |
+| **MicMixer-Setup.exe** | **Windows 10 (2004+) / 11: start here.** A setup wizard: installs Tab and App Mixer (no admin needed), adds Start menu/desktop shortcuts and an uninstaller, can start it with Windows, and helps you get the free VB-CABLE driver for the virtual mic. SmartScreen may warn because it isn't code-signed: **More info → Run anyway**. |
 | **MicMixer-x86_64.AppImage** | **Linux** (Mint 20/21/22 and most x86_64 distros). Right-click → Properties → Permissions → *Allow executing file as program*, then double-click. On first run click **Install**: it moves itself to your Applications folder, adds itself to the Menu (so you can pin it) and can start on login. |
 | MicMixer-Windows-x64.exe | Windows portable version (no install). Installed copies also update from this file. |
-| MicMixer-Tab-Control-extension.zip | Not needed if you use the app: click **Browser tab control** in MicMixer for the folder to load. Same extension, for manual installs. |
+| MicMixer-Tab-Control-extension.zip | Not needed if you use the app: click **Browser tab control** in Tab and App Mixer for the folder to load. Same extension, for manual installs. |
 
-After installing, MicMixer **updates itself**: it checks this page when it starts, installs new versions and shows **Restart now**.
+After installing, Tab and App Mixer **updates itself**: it checks this page when it starts, installs new versions and shows **Restart now**.
 
 ## Features
 - Per-app volume, mute and live level meters. Apps making sound are listed on top, quiet apps below, both alphabetical.

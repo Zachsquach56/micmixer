@@ -14,8 +14,8 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("packaging/micmixer.ico");
-        res.set("FileDescription", "MicMixer");
-        res.set("ProductName", "MicMixer");
+        res.set("FileDescription", "Tab and App Mixer");
+        res.set("ProductName", "Tab and App Mixer");
         res.set("LegalCopyright", "Copyright (C) 2026 Zachsquach56. GPL-3.0.");
         if let Err(e) = res.compile() {
             println!("cargo:warning=could not embed Windows icon: {e}");

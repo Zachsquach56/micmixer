@@ -61,7 +61,7 @@ fn entry_text(exe: &Path) -> String {
     format!(
         "[Desktop Entry]\n\
          Type=Application\n\
-         Name=MicMixer\n\
+         Name=Tab and App Mixer\n\
          GenericName=Per-app volume mixer\n\
          Comment=Control each app's volume and your microphone, and send chosen apps into calls\n\
          Exec=\"{}\"\n\
@@ -101,7 +101,7 @@ pub fn install(autostart: bool) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dest.parent().unwrap()).map_err(|e| e.to_string())?;
     if !same_file(&me, &dest) {
         let tmp = dest.with_extension("AppImage.part");
-        std::fs::copy(&me, &tmp).map_err(|e| format!("couldn't copy MicMixer: {e}"))?;
+        std::fs::copy(&me, &tmp).map_err(|e| format!("couldn't copy the app: {e}"))?;
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
         std::fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
@@ -116,7 +116,7 @@ pub fn install(autostart: bool) -> Result<PathBuf, String> {
             .join("autostart/micmixer.desktop");
         std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
         let text = format!(
-            "[Desktop Entry]\nType=Application\nName=MicMixer\nExec=\"{}\" --minimized\nIcon=micmixer\n\
+            "[Desktop Entry]\nType=Application\nName=Tab and App Mixer\nExec=\"{}\" --minimized\nIcon=micmixer\n\
              Terminal=false\nX-GNOME-Autostart-enabled=true\n{MARKER}\n",
             dest.display().to_string().replace('"', "\\\"")
         );

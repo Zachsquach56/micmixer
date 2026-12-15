@@ -8,6 +8,7 @@ mod desktop;
 mod extension;
 mod media;
 mod model;
+mod rebrand;
 mod tab_audio;
 mod updater;
 #[cfg(target_os = "linux")]
@@ -181,6 +182,8 @@ enum SliderResult {
 
 impl MixerApp {
     fn new(cc: &eframe::CreationContext) -> Self {
+        // Renamed from MicMixer: rename old Windows shortcuts etc. (no-op elsewhere).
+        rebrand::run();
         let mut settings = load_settings();
         // Remember when this version first ran here (shown on the About page).
         if settings.installed_version.as_deref() != Some(updater::VERSION) {
@@ -491,13 +494,13 @@ impl MixerApp {
             ui.add_space(4.0);
             ui.label("1. Open brave://extensions (or chrome://extensions, edge://extensions).");
             ui.label("2. Turn on Developer mode (top right).");
-            ui.label("3. If an older MicMixer Tab Control is listed, click Remove.");
+            ui.label("3. If an older \"MicMixer Tab Control\" or \"Tab and App Mixer – Tab Control\" is listed, click Remove.");
             ui.label("4. Click Load unpacked and choose this folder:");
             ui.add(egui::TextEdit::singleline(&mut path.clone()).desired_width(440.0).interactive(true));
             ui.add_space(4.0);
             ui.label(
                 RichText::new(
-                    "MicMixer keeps this folder up to date and reloads the extension after updates, \
+                    "Tab and App Mixer keeps this folder up to date and reloads the extension after updates, \
                      so you only do this once.",
                 )
                 .small()
@@ -533,15 +536,15 @@ impl MixerApp {
         let mut autostart = self.install_autostart;
         let resp = egui::Modal::new(egui::Id::unique("install")).show(ctx, |ui| {
             ui.set_max_width(380.0);
-            ui.heading("Install MicMixer?");
+            ui.heading("Install Tab and App Mixer?");
             ui.add_space(4.0);
             ui.label(
-                "MicMixer will move itself to your Applications folder, add itself and its icon to your \
+                "Tab and App Mixer will move itself to your Applications folder, add itself and its icon to your \
                  Menu (so you can pin it to the panel), and restart from there. No password needed; \
                  updates install automatically.",
             );
             ui.add_space(6.0);
-            ui.checkbox(&mut autostart, "Start MicMixer when I log in");
+            ui.checkbox(&mut autostart, "Start Tab and App Mixer when I log in");
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if ui.button(RichText::new("Install").strong()).clicked() {
@@ -651,10 +654,10 @@ impl MixerApp {
             ui.heading(format!("{} version {}?", if older { "Go back to" } else { "Switch to" }, v.version));
             ui.add_space(4.0);
             ui.label(if newest {
-                "MicMixer will download it and ask you to restart. Automatic updates stay on.".to_string()
+                "Tab and App Mixer will download it and ask you to restart. Automatic updates stay on.".to_string()
             } else {
                 format!(
-                    "MicMixer will download it and ask you to restart. Automatic updates will be paused so you \
+                    "Tab and App Mixer will download it and ask you to restart. Automatic updates will be paused so you \
                      stay on {}; use \"Resume automatic updates\" on the About page to come back.",
                     v.version
                 )
@@ -692,7 +695,7 @@ impl MixerApp {
         };
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(4.0);
-            ui.heading(format!("MicMixer {}", updater::VERSION));
+            ui.heading(format!("Tab and App Mixer {}", updater::VERSION));
             ui.label(RichText::new(format!("{platform} · built {}", env!("MICMIXER_BUILD_DATE"))).weak());
             ui.add_space(8.0);
 
@@ -766,7 +769,7 @@ impl MixerApp {
                     }
                 });
                 ui.label(
-                    RichText::new("MicMixer checks for updates when it starts and every few hours, and installs them itself.")
+                    RichText::new("Tab and App Mixer checks for updates when it starts and every few hours, and installs them itself.")
                         .small()
                         .weak(),
                 );
@@ -838,7 +841,7 @@ impl MixerApp {
             // ---- What it can do ----
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new("What MicMixer can do").strong());
+                ui.label(RichText::new("What Tab and App Mixer can do").strong());
                 bullet(ui, "Show every app that plays sound: apps making sound on top, quiet ones below, both alphabetical.");
                 if cfg!(windows) {
                     bullet(ui, "Set each app's volume (0–100%) and mute it, with live level meters.");
@@ -852,7 +855,7 @@ impl MixerApp {
                 if cfg!(windows) {
                     bullet(ui, "Virtual mic (with the free VB-CABLE driver): send your mic plus only the apps you tick into Discord, Zoom, OBS…");
                 } else {
-                    bullet(ui, "Virtual mic: send your mic plus only the apps you tick into Discord, Zoom, OBS… (\"MicMixer Virtual Mic\").");
+                    bullet(ui, "Virtual mic: send your mic plus only the apps you tick into Discord, Zoom, OBS… (\"Tab and App Mixer Virtual Mic\").");
                 }
                 bullet(ui, "With the extension, tick individual browser tabs to send just those tabs into a call. Ticked apps and tabs are listed first.");
                 bullet(ui, "Start when you log in (minimized) and update itself automatically, or go back to an earlier version (Other versions above).");
@@ -894,7 +897,7 @@ impl MixerApp {
                 ui.add_space(4.0);
                 ui.label(RichText::new("Copyright © 2026 Zachsquach56").strong());
                 ui.label(
-                    "MicMixer is free software: you can redistribute it and/or modify it under the terms of the \
+                    "Tab and App Mixer (formerly MicMixer) is free software: you can redistribute it and/or modify it under the terms of the \
                      GNU General Public License, version 3, as published by the Free Software Foundation. \
                      It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even \
                      the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.",
@@ -1335,7 +1338,7 @@ impl eframe::App for MixerApp {
                 if let (Some(url), Some(_)) = (&self.caps.vmic_install_url, &vmic.error) {
                     if vmic.enabled {
                         ui.horizontal(|ui| {
-                            ui.label("MicMixer needs the free VB-CABLE virtual audio driver for this.");
+                            ui.label("Tab and App Mixer needs the free VB-CABLE virtual audio driver for this.");
                             if ui.button("Get VB-CABLE").clicked() {
                                 open_url(url);
                             }
@@ -1343,7 +1346,7 @@ impl eframe::App for MixerApp {
                         ui.label(
                             RichText::new(
                                 "Install it (run VBCABLE_Setup_x64.exe as administrator), restart your PC, \
-                                 then reopen MicMixer.",
+                                 then reopen Tab and App Mixer.",
                             )
                             .small()
                             .weak(),
@@ -1561,7 +1564,7 @@ impl eframe::App for MixerApp {
                         self.ext_help = true;
                     }
                     if self.menu_missing && !self.menu_prompt {
-                        if ui.small_button("Install").on_hover_text("Move MicMixer to Applications and add it to the Menu").clicked() {
+                        if ui.small_button("Install").on_hover_text("Move Tab and App Mixer to Applications and add it to the Menu").clicked() {
                             self.menu_prompt = true;
                         }
                     }
@@ -1578,13 +1581,13 @@ impl eframe::App for MixerApp {
                 // Updates.
                 match self.updater.state() {
                     updater::State::Downloading(v) => {
-                        ui.label(RichText::new(format!("Downloading MicMixer {v}…")).small().weak());
+                        ui.label(RichText::new(format!("Downloading Tab and App Mixer {v}…")).small().weak());
                     }
                     updater::State::Ready(v) => {
                         ui.horizontal(|ui| {
                             ui.colored_label(
                                 Color32::from_rgb(90, 210, 120),
-                                RichText::new(format!("MicMixer {v} is installed.")).small(),
+                                RichText::new(format!("Tab and App Mixer {v} is installed.")).small(),
                             );
                             if ui.small_button("Restart now").clicked() && self.updater.restart() {
                                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1592,7 +1595,7 @@ impl eframe::App for MixerApp {
                         });
                     }
                     updater::State::Failed(e) => {
-                        ui.label(RichText::new(e).small().weak()).on_hover_text("MicMixer checks again in a few hours.");
+                        ui.label(RichText::new(e).small().weak()).on_hover_text("Tab and App Mixer checks again in a few hours.");
                     }
                     _ => {}
                 }
@@ -1651,7 +1654,7 @@ fn main() -> eframe::Result {
     }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title(format!("MicMixer {}", updater::VERSION))
+            .with_title(format!("Tab and App Mixer {}", updater::VERSION))
             .with_app_id("micmixer")
             .with_inner_size([640.0, 620.0])
             .with_min_inner_size([460.0, 360.0])

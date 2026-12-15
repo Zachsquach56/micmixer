@@ -15,7 +15,10 @@ SetCompressor /SOLID lzma
   !define ROOT "../.."
 !endif
 
-!define APP "MicMixer"
+; Display name. Internal names (install folder, MicMixer.exe, registry keys, the startup entry)
+; stay "MicMixer" so existing installs, settings and auto-updates keep working after the rename.
+!define APP "Tab and App Mixer"
+!define OLDAPP "MicMixer"
 !define EXE "MicMixer.exe"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\MicMixer"
 !define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
@@ -83,12 +86,15 @@ Section "${APP} (required)" SecMain
   Delete "$INSTDIR\${EXE}.old"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
+  ; Shortcuts from before the rename.
+  Delete "$SMPROGRAMS\${OLDAPP}.lnk"
+  Delete "$DESKTOP\${OLDAPP}.lnk"
   CreateShortCut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\${EXE}" "" "$INSTDIR\micmixer.ico"
 
   ; Settings > Apps entry.
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayName" "${APP}"
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayVersion" "${VERSION}"
-  WriteRegStr HKCU "${UNINST_KEY}" "Publisher" "MicMixer"
+  WriteRegStr HKCU "${UNINST_KEY}" "Publisher" "${APP}"
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayIcon" "$INSTDIR\micmixer.ico"
   WriteRegStr HKCU "${UNINST_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINST_KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
@@ -104,7 +110,7 @@ Section "Desktop shortcut" SecDesktop
 SectionEnd
 
 Section "Start ${APP} when Windows starts" SecAutostart
-  WriteRegStr HKCU "${RUN_KEY}" "${APP}" '"$INSTDIR\${EXE}" --minimized'
+  WriteRegStr HKCU "${RUN_KEY}" "${OLDAPP}" '"$INSTDIR\${EXE}" --minimized'
 SectionEnd
 
 Section "Get VB-CABLE (needed to send apps into calls)" SecVBCable
@@ -154,7 +160,9 @@ Section "Uninstall"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\${APP}.lnk"
   Delete "$DESKTOP\${APP}.lnk"
-  DeleteRegValue HKCU "${RUN_KEY}" "${APP}"
+  Delete "$SMPROGRAMS\${OLDAPP}.lnk"
+  Delete "$DESKTOP\${OLDAPP}.lnk"
+  DeleteRegValue HKCU "${RUN_KEY}" "${OLDAPP}"
   DeleteRegKey HKCU "${UNINST_KEY}"
   ; Settings (%APPDATA%\MicMixer) are kept in case MicMixer is reinstalled.
 SectionEnd

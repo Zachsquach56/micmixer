@@ -72,7 +72,7 @@ jobs:
         run: |
           gh release create "$TAG" \
             --target "$GITHUB_REF_NAME" \
-            --title "MicMixer ${TAG#v}" \
+            --title "Tab and App Mixer ${TAG#v}" \
             --notes-file packaging/release-notes.md \
             dist/MicMixer-x86_64.AppImage \
             dist/MicMixer-Setup.exe \
