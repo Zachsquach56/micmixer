@@ -53,6 +53,11 @@ struct Settings {
     /// Linux: the user said "don't ask again" about installing the AppImage.
     #[serde(default)]
     menu_prompt_dismissed: bool,
+    /// Version last seen running, and when it was first started on this computer (Unix seconds).
+    #[serde(default)]
+    installed_version: Option<String>,
+    #[serde(default)]
+    installed_at: Option<u64>,
 }
 
 #[cfg(windows)]
@@ -158,6 +163,7 @@ struct MixerApp {
     ext_help: bool,
     /// Browsers already asked to reload an outdated extension this run.
     ext_reloaded: HashSet<String>,
+    about: bool,
 }
 
 enum SliderResult {
@@ -168,7 +174,13 @@ enum SliderResult {
 
 impl MixerApp {
     fn new(cc: &eframe::CreationContext) -> Self {
-        let settings = load_settings();
+        let mut settings = load_settings();
+        // Remember when this version first ran here (shown on the About page).
+        if settings.installed_version.as_deref() != Some(updater::VERSION) {
+            settings.installed_version = Some(updater::VERSION.to_string());
+            settings.installed_at = Some(unix_now());
+            save_settings(&settings);
+        }
         let shared = Arc::new(Mutex::new(Shared::default()));
         {
             let mut s = shared.lock().unwrap();
@@ -236,6 +248,7 @@ impl MixerApp {
             ext_dir,
             ext_help: false,
             ext_reloaded: HashSet::new(),
+            about: false,
         }
     }
 
@@ -589,6 +602,193 @@ fn play_pause_button(ui: &mut egui::Ui, playing: bool, enabled: bool) -> bool {
     resp.clicked()
 }
 
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Unix seconds -> "2026-12-15" (UTC).
+fn fmt_date(secs: u64) -> String {
+    let z = (secs / 86_400) as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// "just now", "5 minutes ago", "3 hours ago", "2 days ago".
+fn ago(secs: u64) -> String {
+    let d = unix_now().saturating_sub(secs);
+    match d {
+        0..=59 => "just now".into(),
+        60..=3599 => format!("{} minute{} ago", d / 60, if d / 60 == 1 { "" } else { "s" }),
+        3600..=86_399 => format!("{} hour{} ago", d / 3600, if d / 3600 == 1 { "" } else { "s" }),
+        _ => format!("{} day{} ago", d / 86_400, if d / 86_400 == 1 { "" } else { "s" }),
+    }
+}
+
+impl MixerApp {
+    fn about_page(&mut self, ui: &mut egui::Ui) {
+        let platform = if cfg!(windows) { "Windows" } else { "Linux" };
+        let bullet = |ui: &mut egui::Ui, t: &str| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("•");
+                ui.label(t);
+            });
+        };
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.add_space(4.0);
+            ui.heading(format!("MicMixer {}", updater::VERSION));
+            ui.label(RichText::new(format!("{platform} · built {}", env!("MICMIXER_BUILD_DATE"))).weak());
+            ui.add_space(8.0);
+
+            // ---- Version & updates ----
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("Version & updates").strong());
+                egui::Grid::new("about_versions").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
+                    ui.label("Installed version");
+                    ui.label(updater::VERSION);
+                    ui.end_row();
+                    ui.label("Released (built)");
+                    ui.label(env!("MICMIXER_BUILD_DATE"));
+                    ui.end_row();
+                    ui.label("Updated on this computer");
+                    ui.label(match self.settings.installed_at {
+                        Some(t) => format!("{} ({})", fmt_date(t), ago(t)),
+                        None => "unknown".into(),
+                    });
+                    ui.end_row();
+                    ui.label("Last checked for updates");
+                    ui.label(match self.updater.last_checked() {
+                        Some(t) => ago(t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)),
+                        None => "not yet".into(),
+                    });
+                    ui.end_row();
+                    ui.label("Status");
+                    let (txt, col) = match self.updater.state() {
+                        updater::State::Disabled => ("Automatic updates are off for this copy (not an installed release)".to_string(), None),
+                        updater::State::Checking => ("Checking…".to_string(), None),
+                        updater::State::UpToDate => ("Up to date".to_string(), Some(Color32::from_rgb(90, 210, 120))),
+                        updater::State::Downloading(v) => (format!("Downloading {v}…"), None),
+                        updater::State::Ready(v) => (format!("{v} is installed. Restart to use it."), Some(Color32::from_rgb(90, 210, 120))),
+                        updater::State::Failed(e) => (e, Some(Color32::from_rgb(240, 180, 60))),
+                    };
+                    match col {
+                        Some(c) => ui.colored_label(c, txt),
+                        None => ui.label(txt),
+                    };
+                    ui.end_row();
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let busy = matches!(
+                        self.updater.state(),
+                        updater::State::Checking | updater::State::Downloading(_) | updater::State::Ready(_) | updater::State::Disabled
+                    );
+                    if ui.add_enabled(!busy, egui::Button::new("Check for updates now")).clicked() {
+                        self.updater.check_now();
+                    }
+                    if let updater::State::Ready(_) = self.updater.state() {
+                        if ui.button("Restart now").clicked() && self.updater.restart() {
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    }
+                    if ui.button("Release notes").clicked() {
+                        open_url(&format!("https://github.com/{}/releases", updater::REPO));
+                    }
+                });
+                ui.label(
+                    RichText::new("MicMixer checks for updates when it starts and every few hours, and installs them itself.")
+                        .small()
+                        .weak(),
+                );
+            });
+            ui.add_space(8.0);
+
+            // ---- What it can do ----
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("What MicMixer can do").strong());
+                bullet(ui, "Show every app that plays sound: apps making sound on top, quiet ones below, both alphabetical.");
+                if cfg!(windows) {
+                    bullet(ui, "Set each app's volume (0–100%) and mute it, with live level meters.");
+                    bullet(ui, "Set your microphone's level and mute it; boost it to 150% in calls.");
+                } else {
+                    bullet(ui, "Set each app's volume (0–150%, with a confirmation above 100%) and mute it, with live level meters.");
+                    bullet(ui, "Set your microphone's level (up to 150%) and mute it, and pick which mic.");
+                }
+                bullet(ui, "Pause/play desktop media apps that support the system media controls (Spotify, VLC, most players).");
+                bullet(ui, "With the browser extension (Brave, Chrome, Edge): show each tab that plays sound, with its own volume, pause/play and mute.");
+                if cfg!(windows) {
+                    bullet(ui, "Virtual mic (with the free VB-CABLE driver): send your mic plus only the apps you tick into Discord, Zoom, OBS…");
+                } else {
+                    bullet(ui, "Virtual mic: send your mic plus only the apps you tick into Discord, Zoom, OBS… (\"MicMixer Virtual Mic\").");
+                }
+                bullet(ui, "Start when you log in (minimized) and update itself automatically.");
+            });
+            ui.add_space(8.0);
+
+            // ---- What it can't do ----
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("What it can't do (yet)").strong());
+                bullet(ui, "Firefox tabs: per-tab control only works in Brave, Chrome and Edge.");
+                bullet(ui, "Send a single browser tab into a call: ticking a browser sends all its tabs. Use separate browsers for the call and the video to avoid echo.");
+                bullet(ui, "Tab volume above 100%, or volume for sound a web page generates itself (some web games); those tabs can still be muted.");
+                bullet(ui, "Deafen you in Discord: Discord has no way for other programs to do that. Muting Discord's row silences it for you.");
+                bullet(ui, "Pause apps that don't support the system media controls.");
+                if cfg!(windows) {
+                    bullet(ui, "Boost what you hear above 100%: Windows doesn't allow it.");
+                    bullet(ui, "Create a virtual mic by itself: Windows needs the VB-CABLE driver for that.");
+                }
+            });
+            ui.add_space(8.0);
+
+            // ---- Links & legal ----
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    if ui.link("Project page").clicked() {
+                        open_url(&format!("https://github.com/{}", updater::REPO));
+                    }
+                    ui.label("·");
+                    if ui.link("All versions").clicked() {
+                        open_url(&format!("https://github.com/{}/releases", updater::REPO));
+                    }
+                    ui.label("·");
+                    if ui.link("Report a problem").clicked() {
+                        open_url(&format!("https://github.com/{}/issues", updater::REPO));
+                    }
+                });
+                ui.add_space(4.0);
+                ui.label(RichText::new("Copyright © 2026 Zachsquach56").strong());
+                ui.label(
+                    "MicMixer is free software: you can redistribute it and/or modify it under the terms of the \
+                     GNU General Public License, version 3, as published by the Free Software Foundation. \
+                     It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even \
+                     the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.",
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(
+                        "Built with open-source software including egui/eframe, libpulse-binding, windows-rs, zbus, \
+                         rustls, ureq and tungstenite (MIT / Apache-2.0 / LGPL licensed). VB-CABLE is a separate \
+                         product of VB-Audio Software; Spotify, Discord and other names belong to their owners.",
+                    )
+                    .small()
+                    .weak(),
+                );
+            });
+            ui.add_space(8.0);
+        });
+    }
+}
+
 /// Tabs don't report sound levels, only whether they're playing; show that instead of a meter.
 fn tab_indicator(ui: &mut egui::Ui, width: f32, playing: bool) {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 10.0), egui::Sense::hover());
@@ -707,6 +907,10 @@ impl eframe::App for MixerApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
         let now = Instant::now();
+        // Coming back from minimized: the level meters were paused, so treat apps that are still
+        // streaming as recently heard instead of letting them drop to "Quiet" for a moment.
+        let prev_frame = self.last_frame;
+        let was_hidden = now.duration_since(prev_frame) > Duration::from_millis(1500);
         let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.2);
         self.last_frame = now;
         // Meters fall back at ~24 dB per second.
@@ -714,7 +918,8 @@ impl eframe::App for MixerApp {
 
         // ---- Snapshot shared state ----
         let (connected, server, streams, sources, mic_name, mic_peak, vmic) = {
-            let s = self.shared.lock().unwrap();
+            let mut s = self.shared.lock().unwrap();
+            s.ui_seen = Some(now);
             self.caps = s.caps.clone();
             (
                 s.connected,
@@ -750,7 +955,11 @@ impl eframe::App for MixerApp {
             let silenced_but_running = list.iter().any(|e| !e.corked && (e.muted || e.volume < 0.5))
                 && list.iter().all(|e| e.corked || e.muted || e.volume < 0.5)
                 && row.last_sound.is_some_and(|t| now.duration_since(t) < ACTIVE_HOLD);
-            if peak > SOUND_THRESHOLD || silenced_but_running {
+            let resumed = was_hidden
+                && list.iter().any(|e| !e.corked)
+                // ...and it was in "Playing sound" when the window was hidden.
+                && row.last_sound.is_some_and(|t| prev_frame.duration_since(t) < ACTIVE_HOLD);
+            if peak > SOUND_THRESHOLD || silenced_but_running || resumed {
                 row.last_sound = Some(now);
             }
             row.meter = peak.max(row.meter * decay);
@@ -859,6 +1068,23 @@ impl eframe::App for MixerApp {
 
         // ---- Layout ----
         egui::CentralPanel::default().show(ui, |ui| {
+            // Page switch.
+            ui.horizontal(|ui| {
+                if ui.selectable_label(!self.about, RichText::new("Mixer").strong()).clicked() {
+                    self.about = false;
+                }
+                if ui.selectable_label(self.about, RichText::new("About").strong()).clicked() {
+                    self.about = true;
+                }
+                if let updater::State::Ready(v) = self.updater.state() {
+                    ui.colored_label(Color32::from_rgb(90, 210, 120), RichText::new(format!("· {v} ready, restart to update")).small());
+                }
+            });
+            ui.add_space(2.0);
+            if self.about {
+                self.about_page(ui);
+                return;
+            }
             let full = ui.available_width();
             let name_w = (full * 0.26).clamp(110.0, 220.0);
             let meter_w = 70.0;
@@ -1225,9 +1451,10 @@ impl eframe::App for MixerApp {
         self.menu_dialog(&ctx);
         self.ext_dialog(&ctx);
         self.reload_outdated_extensions();
-        // Animate meters at 25 fps (the meter streams' rate) only while something is moving.
+        // Animate meters at 20 fps only while something is moving; otherwise just check once a
+        // second (changes from the audio system trigger an immediate redraw anyway).
         let moving = self.mic_meter > 0.0005 || self.rows.values().any(|r| r.meter > 0.0005);
-        ctx.request_repaint_after(Duration::from_millis(if moving { 40 } else { 250 }));
+        ctx.request_repaint_after(Duration::from_millis(if moving { 50 } else { 1000 }));
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

@@ -17,5 +17,7 @@ After installing, MicMixer **updates itself**: it checks this page when it start
 - Confirmation popup at every 10% step above 100%.
 - Virtual mic for Discord / Zoom / OBS: your mic plus only the apps you tick.
 - Start when you log in (optional), automatic updates.
+- About page: version, update status and "Check for updates now", what it can and can't do.
+- Light on resources: level meters pause while the window is minimized, and background wake-ups are kept low.
 
 The Windows build has not been tested on real Windows hardware yet. Please report any problems.

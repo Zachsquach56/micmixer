@@ -115,7 +115,8 @@ mod backend {
                 if changed {
                     repaint();
                 }
-                match wait(&rx, Duration::from_secs(1)) {
+                // Rescan every 2 s, or right after a button press.
+                match wait(&rx, Duration::from_secs(2)) {
                     Err(()) => return,
                     Ok(Some(id)) => {
                         if let Ok(p) = Proxy::new(&conn, id.as_str(), PATH, "org.mpris.MediaPlayer2.Player") {
@@ -185,7 +186,8 @@ mod backend {
                 if changed {
                     repaint();
                 }
-                match wait(&rx, Duration::from_secs(1)) {
+                // Rescan every 2 s, or right after a button press.
+                match wait(&rx, Duration::from_secs(2)) {
                     Err(()) => return,
                     Ok(Some(id)) => {
                         if let Ok(sessions) = mgr.GetSessions() {

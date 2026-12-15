@@ -17,6 +17,7 @@ use pulse::context::subscribe::{Facility, InterestMaskSet, Operation as SubOp};
 use pulse::context::{Context, FlagSet as CtxFlags, State as CtxState};
 use pulse::def::BufferAttr;
 use pulse::mainloop::standard::{IterateResult, Mainloop};
+use pulse::time::MicroSeconds;
 use pulse::proplist::{properties, Proplist};
 use pulse::sample::{Format, Spec};
 use pulse::stream::{FlagSet as StreamFlags, PeekResult, State as StreamState, Stream};
@@ -82,6 +83,8 @@ struct Meter {
     stream: Rc<RefCell<Stream>>,
     /// For stream meters: the sink the stream was on when created. For mic: unused.
     sink: u32,
+    /// Paused while the window is hidden (no level data is sent then).
+    corked: bool,
 }
 
 impl Drop for Meter {
@@ -233,14 +236,22 @@ fn session(shared: &Arc<Mutex<Shared>>, rx: &Receiver<Cmd>, repaint: impl Fn() +
     cleanup_stale_modules(&ctx, &inner, &flags);
 
     let mut last_dirty_check = Instant::now();
+    let mut meters_paused = false;
     loop {
-        match ml.iterate(false) {
-            IterateResult::Quit(_) | IterateResult::Err(_) => return SessionEnd::Lost,
-            IterateResult::Success(_) => {}
+        // Sleep until the sound server sends something, or at most 20 ms (so UI commands are
+        // picked up quickly) instead of spinning.
+        if ml.prepare(Some(MicroSeconds(20_000))).is_err() || ml.poll().is_err() || ml.dispatch().is_err() {
+            return SessionEnd::Lost;
         }
         match ctx.borrow().get_state() {
             CtxState::Failed | CtxState::Terminated => return SessionEnd::Lost,
             _ => {}
+        }
+        // Window shown/hidden: pause or resume the level meters.
+        let hidden = shared.lock().unwrap().ui_hidden();
+        if hidden != meters_paused {
+            meters_paused = hidden;
+            flags.dirty.set(true);
         }
 
         // Subscription events.
@@ -301,11 +312,34 @@ fn session(shared: &Arc<Mutex<Shared>>, rx: &Receiver<Cmd>, repaint: impl Fn() +
         }
         if flags.dirty.replace(false) {
             reconcile_meters(&ctx, shared, &inner, &repaint);
+            pause_meters(&inner, meters_paused);
             reconcile_vmic(&ctx, shared, &inner, &flags);
             repaint();
         }
 
-        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Cork (pause) every level-meter stream while the window is hidden; uncork when it's back.
+fn pause_meters(inner: &Rc<RefCell<Inner>>, pause: bool) {
+    let mut inn = inner.borrow_mut();
+    let inn = &mut *inn;
+    let all = inn.meters.values_mut().chain(inn.mic_meter.as_mut().map(|(_, m)| m));
+    for m in all {
+        if m.corked == pause {
+            continue;
+        }
+        let Ok(mut s) = m.stream.try_borrow_mut() else { continue };
+        // Only a connected stream can be corked; others are handled on a later pass.
+        if s.get_state() != StreamState::Ready {
+            continue;
+        }
+        if pause {
+            s.cork(None);
+        } else {
+            s.uncork(None);
+        }
+        m.corked = pause;
     }
 }
 
@@ -580,7 +614,7 @@ fn reconcile_meters(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, inn
         let Some((_, mon_idx)) = inn.sinks.get(&sink).cloned() else { continue };
         match new_meter(ctx, shared, &mon_idx.to_string(), Some(idx), MeterTarget::Stream(idx), repaint) {
             Some(st) => {
-                inn.meters.insert(idx, Meter { stream: st, sink });
+                inn.meters.insert(idx, Meter { stream: st, sink, corked: false });
             }
             None => {
                 inn.failed_meters.insert((idx, sink));
@@ -599,7 +633,7 @@ fn reconcile_meters(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, inn
         inn.mic_meter = None;
         if !mic_name.is_empty() {
             if let Some(st) = new_meter(ctx, shared, &mic_name, None, MeterTarget::Mic, repaint) {
-                inn.mic_meter = Some((mic_name, Meter { stream: st, sink: u32::MAX }));
+                inn.mic_meter = Some((mic_name, Meter { stream: st, sink: u32::MAX, corked: false }));
             }
         }
     }

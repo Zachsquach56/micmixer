@@ -71,6 +71,9 @@ pub struct VmicStatus {
 
 #[derive(Default)]
 pub struct Shared {
+    /// Last time the UI drew a frame. When it's stale the window is minimized/hidden, and the
+    /// backends stop the level meters to save CPU.
+    pub ui_seen: Option<std::time::Instant>,
     /// What this platform's backend can do; filled in by the backend at startup.
     pub caps: Caps,
     pub connected: bool,
@@ -90,6 +93,11 @@ pub struct Shared {
 }
 
 impl Shared {
+    /// True while the window is minimized/hidden (no frame for a while).
+    pub fn ui_hidden(&self) -> bool {
+        self.ui_seen.is_some_and(|t| t.elapsed() > std::time::Duration::from_millis(1500))
+    }
+
     pub fn mic(&self) -> Option<&SourceEntry> {
         self.sources.iter().find(|s| s.name == self.mic_name)
     }

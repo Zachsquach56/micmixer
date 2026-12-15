@@ -99,28 +99,41 @@ fn agent() -> ureq::Agent {
 pub struct Updater {
     pub state: Mutex<State>,
     target: Option<PathBuf>,
+    /// When GitHub was last asked (successfully or not).
+    last_checked: Mutex<Option<std::time::SystemTime>>,
+    /// Wakes the background thread for an immediate check.
+    poke: Mutex<Option<std::sync::mpsc::Sender<()>>>,
 }
 
 impl Updater {
     pub fn start(repaint: impl Fn() + Send + 'static) -> Arc<Self> {
         cleanup_old();
         let target = target();
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
         let u = Arc::new(Self {
             state: Mutex::new(if target.is_some() { State::Checking } else { State::Disabled }),
             target,
+            last_checked: Mutex::new(None),
+            poke: Mutex::new(Some(tx)),
         });
         if u.target.is_some() {
             let u2 = u.clone();
             let _ = std::thread::Builder::new().name("updater".into()).spawn(move || {
                 std::thread::sleep(Duration::from_secs(3));
                 loop {
+                    *u2.state.lock().unwrap() = State::Checking;
+                    repaint();
                     let r = u2.check_and_install(&repaint);
+                    *u2.last_checked.lock().unwrap() = Some(std::time::SystemTime::now());
                     *u2.state.lock().unwrap() = r;
                     repaint();
                     if matches!(*u2.state.lock().unwrap(), State::Ready(_)) {
                         return;
                     }
-                    std::thread::sleep(CHECK_EVERY);
+                    // Sleep until the next scheduled check, or "Check now".
+                    if let Err(std::sync::mpsc::RecvTimeoutError::Disconnected) = rx.recv_timeout(CHECK_EVERY) {
+                        return;
+                    }
                 }
             });
         }
@@ -129,6 +142,20 @@ impl Updater {
 
     pub fn state(&self) -> State {
         self.state.lock().unwrap().clone()
+    }
+
+    pub fn last_checked(&self) -> Option<std::time::SystemTime> {
+        *self.last_checked.lock().unwrap()
+    }
+
+    /// Check right away (no-op while a check or download is running, or for developer builds).
+    pub fn check_now(&self) {
+        if matches!(self.state(), State::Checking | State::Downloading(_) | State::Ready(_) | State::Disabled) {
+            return;
+        }
+        if let Some(tx) = self.poke.lock().unwrap().as_ref() {
+            let _ = tx.send(());
+        }
     }
 
     fn check_and_install(&self, repaint: &impl Fn()) -> State {

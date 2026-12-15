@@ -179,6 +179,8 @@ struct Session {
     ctl: IAudioSessionControl2,
     vol: ISimpleAudioVolume,
     meter: Option<IAudioMeterInformation>,
+    /// Cached (volume %, muted, active); refreshed a few times a second, not every tick.
+    state: (f32, bool, bool),
 }
 
 struct MicDev {
@@ -222,6 +224,9 @@ pub fn run(shared: Arc<Mutex<Shared>>, rx: Receiver<Cmd>, repaint: impl Fn() + C
     let mut last_devices = Instant::now() - Duration::from_secs(60);
     let mut last_sessions = Instant::now() - Duration::from_secs(60);
     let mut last_repaint = Instant::now();
+    // Volume/mute/state are read 4x a second (or right after a command); peaks every tick.
+    let mut last_slow = Instant::now() - Duration::from_secs(1);
+    let mut mic_cache: (f32, bool) = (100.0, false);
 
     loop {
         // ---- Commands ----
@@ -232,6 +237,7 @@ pub fn run(shared: Arc<Mutex<Shared>>, rx: Receiver<Cmd>, repaint: impl Fn() + C
                     return;
                 }
                 Ok(cmd) => unsafe {
+                    last_slow = Instant::now() - Duration::from_secs(1);
                     match cmd {
                         Cmd::StreamVolume(list, pct) => {
                             for s in sessions.values().filter(|s| list.iter().any(|(i, _)| *i == s.id)) {
@@ -372,7 +378,8 @@ pub fn run(shared: Arc<Mutex<Shared>>, rx: Receiver<Cmd>, repaint: impl Fn() + C
                             next_id
                         });
                         names.entry(pid).or_insert_with(|| process_name(pid).unwrap_or_else(|| (format!("App {pid}"), String::new())));
-                        sessions.insert(key, Session { id, pid, ctl: ctl2, vol, meter });
+                        sessions.insert(key, Session { id, pid, ctl: ctl2, vol, meter, state: (100.0, false, false) });
+                        last_slow = Instant::now() - Duration::from_secs(1);
                     }
                 }
             }
@@ -382,11 +389,30 @@ pub fn run(shared: Arc<Mutex<Shared>>, rx: Receiver<Cmd>, repaint: impl Fn() + C
             names.retain(|p, _| live_pids.contains(p));
         }
 
-        // ---- Fast poll: volumes, mute, meters (25 Hz) ----
-        let (vmic_on, shared_apps) = {
+        // ---- Poll: meters 25x a second while the window is visible; volume/mute/state 4x ----
+        let (vmic_on, shared_apps, hidden) = {
             let s = shared.lock().unwrap();
-            (s.vmic.enabled, s.shared_apps.clone())
+            (s.vmic.enabled, s.shared_apps.clone(), s.ui_hidden())
         };
+        let slow = last_slow.elapsed() >= Duration::from_millis(250);
+        if slow {
+            last_slow = Instant::now();
+            unsafe {
+                for s in sessions.values_mut() {
+                    s.state = (
+                        s.vol.GetMasterVolume().unwrap_or(1.0) * 100.0,
+                        s.vol.GetMute().map(|b| b.as_bool()).unwrap_or(false),
+                        s.ctl.GetState().map(|st| st == AudioSessionStateActive).unwrap_or(false),
+                    );
+                }
+                if let Some(m) = &mic {
+                    mic_cache = (
+                        m.vol.GetMasterVolumeLevelScalar().unwrap_or(1.0) * 100.0,
+                        m.vol.GetMute().map(|b| b.as_bool()).unwrap_or(false),
+                    );
+                }
+            }
+        }
         let mut streams = HashMap::new();
         let mut pids_to_share: Vec<u32> = vec![];
         unsafe {
@@ -396,7 +422,9 @@ pub fn run(shared: Arc<Mutex<Shared>>, rx: Receiver<Cmd>, repaint: impl Fn() + C
                 if vmic_on && s.pid != 0 && shared_apps.contains(&key) && !pids_to_share.contains(&s.pid) {
                     pids_to_share.push(s.pid);
                 }
-                let active = s.ctl.GetState().map(|st| st == AudioSessionStateActive).unwrap_or(false);
+                let (volume, muted, active) = s.state;
+                // No meters while the window is hidden: nobody sees them.
+                let peak = if hidden { 0.0 } else { s.meter.as_ref().and_then(|m| m.GetPeakValue().ok()).unwrap_or(0.0) };
                 streams.insert(
                     s.id,
                     StreamEntry {
@@ -405,10 +433,10 @@ pub fn run(shared: Arc<Mutex<Shared>>, rx: Receiver<Cmd>, repaint: impl Fn() + C
                         app_name: name,
                         sink: 0,
                         channels: 2,
-                        volume: s.vol.GetMasterVolume().unwrap_or(1.0) * 100.0,
-                        muted: s.vol.GetMute().map(|b| b.as_bool()).unwrap_or(false),
+                        volume,
+                        muted,
                         corked: !active,
-                        peak: s.meter.as_ref().and_then(|m| m.GetPeakValue().ok()).unwrap_or(0.0),
+                        peak,
                         pid: s.pid,
                         binary,
                     },
@@ -416,9 +444,8 @@ pub fn run(shared: Arc<Mutex<Shared>>, rx: Receiver<Cmd>, repaint: impl Fn() + C
             }
         }
         let mic_state = mic.as_ref().map(|m| unsafe {
-            let level = m.vol.GetMasterVolumeLevelScalar().unwrap_or(1.0) * 100.0;
-            let muted = m.vol.GetMute().map(|b| b.as_bool()).unwrap_or(false);
-            let peak = m.meter.as_ref().and_then(|x| x.GetPeakValue().ok()).unwrap_or(0.0);
+            let (level, muted) = mic_cache;
+            let peak = if hidden { 0.0 } else { m.meter.as_ref().and_then(|x| x.GetPeakValue().ok()).unwrap_or(0.0) };
             (if level >= 99.5 { 100.0 * mic_boost } else { level }, muted, peak)
         });
 
@@ -463,7 +490,7 @@ pub fn run(shared: Arc<Mutex<Shared>>, rx: Receiver<Cmd>, repaint: impl Fn() + C
             repaint();
             last_repaint = Instant::now();
         }
-        std::thread::sleep(Duration::from_millis(40));
+        std::thread::sleep(Duration::from_millis(if hidden { 250 } else { 40 }));
     }
 }
 

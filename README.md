@@ -51,6 +51,8 @@ Settings are saved in `%APPDATA%\MicMixer\settings.json` (kept if you uninstall)
 - **Mute**: the speaker button on each row.
 - **Microphone**: pick which mic at the top (or leave it on "System default"), set its level and mute.
 - **Start when I log in**: checkbox at the bottom of the window (starts MicMixer minimized).
+- **About** (top of the window): version, when it was built and updated, update status with
+  **Check for updates now**, what MicMixer can and can't do, links and the license.
 
 ## Pause / play
 
