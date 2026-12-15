@@ -31,6 +31,20 @@ pub enum State {
     /// Installed; takes effect after a restart.
     Ready(String),
     Failed(String),
+    /// Automatic updates paused (after a rollback); `Some(v)` if a newer version is available.
+    Paused(Option<String>),
+}
+
+/// First version that understands "updates paused", so it can be rolled back to safely.
+pub const MIN_ROLLBACK: &str = "0.6.0";
+
+/// A published version that can be installed from the About page.
+#[derive(Clone, Debug)]
+pub struct Version {
+    pub version: String,
+    /// "2026-12-15"
+    pub date: String,
+    url: String,
 }
 
 /// True if version `a` is newer than `b` ("0.3.0" vs "0.2.9"; a leading "v" is ignored;
@@ -70,6 +84,10 @@ struct Release {
     #[serde(default)]
     draft: bool,
     #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    published_at: Option<String>,
+    #[serde(default)]
     assets: Vec<Asset>,
 }
 
@@ -103,10 +121,16 @@ pub struct Updater {
     last_checked: Mutex<Option<std::time::SystemTime>>,
     /// Wakes the background thread for an immediate check.
     poke: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    /// Don't install updates (the user rolled back to a specific version).
+    paused: std::sync::atomic::AtomicBool,
+    /// Versions available for rollback: None = not loaded yet, Some(Err) = couldn't load.
+    versions: Mutex<Option<Result<Vec<Version>, String>>>,
+    repaint: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 impl Updater {
-    pub fn start(repaint: impl Fn() + Send + 'static) -> Arc<Self> {
+    pub fn start(repaint: impl Fn() + Send + Sync + 'static, paused: bool) -> Arc<Self> {
+        let repaint: Arc<dyn Fn() + Send + Sync> = Arc::new(repaint);
         cleanup_old();
         let target = target();
         let (tx, rx) = std::sync::mpsc::channel::<()>();
@@ -115,6 +139,9 @@ impl Updater {
             target,
             last_checked: Mutex::new(None),
             poke: Mutex::new(Some(tx)),
+            paused: std::sync::atomic::AtomicBool::new(paused),
+            versions: Mutex::new(None),
+            repaint: Mutex::new(Some(repaint.clone())),
         });
         if u.target.is_some() {
             let u2 = u.clone();
@@ -123,7 +150,7 @@ impl Updater {
                 loop {
                     *u2.state.lock().unwrap() = State::Checking;
                     repaint();
-                    let r = u2.check_and_install(&repaint);
+                    let r = u2.check_and_install(&*repaint);
                     *u2.last_checked.lock().unwrap() = Some(std::time::SystemTime::now());
                     *u2.state.lock().unwrap() = r;
                     repaint();
@@ -148,9 +175,64 @@ impl Updater {
         *self.last_checked.lock().unwrap()
     }
 
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Resume automatic updates and check right away.
+    pub fn resume(&self) {
+        self.paused.store(false, std::sync::atomic::Ordering::SeqCst);
+        if matches!(self.state(), State::Paused(_) | State::UpToDate | State::Failed(_)) {
+            *self.state.lock().unwrap() = State::UpToDate;
+        }
+        self.check_now();
+    }
+
+    pub fn versions(&self) -> Option<Result<Vec<Version>, String>> {
+        self.versions.lock().unwrap().clone()
+    }
+
+    fn repaint(&self) {
+        if let Some(r) = self.repaint.lock().unwrap().as_ref() {
+            r();
+        }
+    }
+
+    /// Load the list of versions that can be installed (in the background).
+    pub fn load_versions(self: &Arc<Self>) {
+        *self.versions.lock().unwrap() = None;
+        let u = self.clone();
+        let _ = std::thread::Builder::new().name("versions".into()).spawn(move || {
+            let r = fetch_versions();
+            *u.versions.lock().unwrap() = Some(r);
+            u.repaint();
+        });
+    }
+
+    /// Download `v` and replace this program with it (rollback or roll forward). Pauses automatic
+    /// updates unless `v` is the newest version. The caller then offers "Restart now".
+    pub fn install_version(self: &Arc<Self>, v: &Version, newest: bool) {
+        let Some(target) = self.target.clone() else { return };
+        if matches!(self.state(), State::Downloading(_)) {
+            return;
+        }
+        self.paused.store(!newest, std::sync::atomic::Ordering::SeqCst);
+        *self.state.lock().unwrap() = State::Downloading(v.version.clone());
+        self.repaint();
+        let (u, v) = (self.clone(), v.clone());
+        let _ = std::thread::Builder::new().name("install-version".into()).spawn(move || {
+            let r = match download_and_replace(&agent(), &v.url, &target) {
+                Ok(()) => State::Ready(v.version.clone()),
+                Err(e) => State::Failed(format!("Installing {} failed: {e}", v.version)),
+            };
+            *u.state.lock().unwrap() = r;
+            u.repaint();
+        });
+    }
+
     /// Check right away (no-op while a check or download is running, or for developer builds).
     pub fn check_now(&self) {
-        if matches!(self.state(), State::Checking | State::Downloading(_) | State::Ready(_) | State::Disabled) {
+        if matches!(self.state(), State::Checking | State::Downloading(_) | State::Disabled) {
             return;
         }
         if let Some(tx) = self.poke.lock().unwrap().as_ref() {
@@ -158,7 +240,7 @@ impl Updater {
         }
     }
 
-    fn check_and_install(&self, repaint: &impl Fn()) -> State {
+    fn check_and_install(&self, repaint: &dyn Fn()) -> State {
         let Some(target) = &self.target else { return State::Disabled };
         let agent = agent();
         // MICMIXER_UPDATE_URL lets the update flow be tested against a local server.
@@ -185,7 +267,10 @@ impl Updater {
         };
         let tag = rel.tag_name.trim_start_matches('v').to_string();
         if rel.draft || !newer(&tag, VERSION) {
-            return State::UpToDate;
+            return if self.is_paused() { State::Paused(None) } else { State::UpToDate };
+        }
+        if self.is_paused() {
+            return State::Paused(Some(tag));
         }
         let Some(asset) = rel.assets.iter().find(|a| a.name == ASSET) else { return State::UpToDate };
 
@@ -215,6 +300,35 @@ impl Updater {
             std::process::Command::new(t).spawn().is_ok()
         }
     }
+}
+
+/// Published versions (newest first) that support rollback and have a download for this OS.
+fn fetch_versions() -> Result<Vec<Version>, String> {
+    let url = std::env::var("MICMIXER_RELEASES_URL")
+        .unwrap_or_else(|_| format!("https://api.github.com/repos/{REPO}/releases?per_page=100"));
+    let mut resp = agent()
+        .get(&url)
+        .header("User-Agent", "MicMixer-updater")
+        .header("Accept", "application/vnd.github+json")
+        .call()
+        .map_err(|e| format!("Couldn't load versions: {e}"))?;
+    let body = resp.body_mut().read_to_string().map_err(|e| e.to_string())?;
+    let list: Vec<Release> = serde_json::from_str(&body).map_err(|_| "Unexpected reply from GitHub".to_string())?;
+    let mut out: Vec<Version> = list
+        .into_iter()
+        .filter(|r| !r.draft && !r.prerelease)
+        .filter_map(|r| {
+            let version = r.tag_name.trim_start_matches('v').to_string();
+            if newer(MIN_ROLLBACK, &version) {
+                return None;
+            }
+            let asset = r.assets.into_iter().find(|a| a.name == ASSET)?;
+            let date = r.published_at.unwrap_or_default().chars().take(10).collect();
+            Some(Version { version, date, url: asset.browser_download_url })
+        })
+        .collect();
+    out.sort_by(|a, b| if newer(&a.version, &b.version) { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater });
+    Ok(out)
 }
 
 fn download_and_replace(agent: &ureq::Agent, url: &str, target: &PathBuf) -> Result<(), String> {

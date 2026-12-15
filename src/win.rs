@@ -873,12 +873,15 @@ fn mixer_thread(sh: &MixerShared) -> Result<(), String> {
                 let frames = target_fill - padding;
                 if let Ok(ptr) = render.GetBuffer(frames) {
                     let out = std::slice::from_raw_parts_mut(ptr as *mut f32, frames as usize * CH);
+                    // Ticked browser tabs (sent by the extension, already 48 kHz stereo).
+                    let mut tabs = vec![0.0f32; out.len()];
+                    crate::tab_audio::TAB_AUDIO.mix_into(&mut tabs, apps_gain);
                     let mut peak = 0.0f32;
-                    for o in out.iter_mut() {
+                    for (o, t) in out.iter_mut().zip(tabs) {
                         let m = mic.as_mut().map(|(_, s)| s.take()).unwrap_or(0.0) * cfg.mic_gain;
                         peak = peak.max(m.abs());
                         let a: f32 = apps.values_mut().map(|s| s.take()).sum::<f32>() * apps_gain;
-                        let x = m + a;
+                        let x = m + a + t;
                         // Soft limit so boosted audio doesn't hard-clip.
                         *o = if x.abs() <= 0.9 { x } else { x.signum() * (0.9 + 0.1 * ((x.abs() - 0.9) / 0.1).tanh()) };
                     }

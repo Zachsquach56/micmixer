@@ -20,7 +20,7 @@ use pulse::mainloop::standard::{IterateResult, Mainloop};
 use pulse::time::MicroSeconds;
 use pulse::proplist::{properties, Proplist};
 use pulse::sample::{Format, Spec};
-use pulse::stream::{FlagSet as StreamFlags, PeekResult, State as StreamState, Stream};
+use pulse::stream::{FlagSet as StreamFlags, PeekResult, SeekMode, State as StreamState, Stream};
 use pulse::volume::{ChannelVolumes, Volume};
 
 /// Prefix used for every module argument / stream name we create, so we can recognise
@@ -122,6 +122,8 @@ struct Inner {
     vmic_failures: u32,
     /// Stream moves already requested: stream index -> target sink.
     moves: HashMap<u32, u32>,
+    /// Playback streams carrying ticked browser tabs into the virtual mic.
+    tab_streams: HashMap<crate::tab_audio::Key, Stream>,
 }
 
 #[derive(Default)]
@@ -247,6 +249,7 @@ fn session(shared: &Arc<Mutex<Shared>>, rx: &Receiver<Cmd>, repaint: impl Fn() +
             CtxState::Failed | CtxState::Terminated => return SessionEnd::Lost,
             _ => {}
         }
+        feed_tabs(&ctx, shared, &inner);
         // Window shown/hidden: pause or resume the level meters.
         let hidden = shared.lock().unwrap().ui_hidden();
         if hidden != meters_paused {
@@ -317,6 +320,70 @@ fn session(shared: &Arc<Mutex<Shared>>, rx: &Receiver<Cmd>, repaint: impl Fn() +
             repaint();
         }
 
+    }
+}
+
+/// Play the audio of ticked browser tabs into the virtual mic's mix (one stream per tab/frame).
+fn feed_tabs(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, inner: &Rc<RefCell<Inner>>) {
+    use crate::tab_audio::{RATE, TAB_AUDIO};
+    let (active, gain) = {
+        let s = shared.lock().unwrap();
+        (s.vmic.enabled && s.vmic.active, s.vmic.desktop_volume / 100.0)
+    };
+    let mut inn = inner.borrow_mut();
+    if !active {
+        for (_, mut st) in inn.tab_streams.drain() {
+            let _ = st.disconnect();
+        }
+        return;
+    }
+    let keys = TAB_AUDIO.keys();
+    inn.tab_streams.retain(|k, st| {
+        let keep = keys.contains(k) && !matches!(st.get_state(), StreamState::Failed | StreamState::Terminated);
+        if !keep {
+            let _ = st.disconnect();
+        }
+        keep
+    });
+    for key in keys {
+        if !inn.tab_streams.contains_key(&key) {
+            let spec = Spec { format: Format::S16le, channels: 2, rate: RATE };
+            let Some(mut props) = Proplist::new() else { continue };
+            let _ = props.set_str(properties::APPLICATION_ID, "io.github.micmixer");
+            let _ = props.set_str(properties::APPLICATION_NAME, "MicMixer");
+            let _ = props.set_str(properties::MEDIA_NAME, "micmixer_tab");
+            let Some(mut st) = Stream::new_with_proplist(&mut ctx.borrow_mut(), "micmixer_tab", &spec, None, &mut props)
+            else {
+                continue;
+            };
+            // ~100 ms buffer, start after 50 ms.
+            let bytes_per_ms = RATE / 1000 * 4;
+            let attr = BufferAttr {
+                maxlength: u32::MAX,
+                tlength: bytes_per_ms * 100,
+                prebuf: bytes_per_ms * 50,
+                minreq: u32::MAX,
+                fragsize: u32::MAX,
+            };
+            if st.connect_playback(Some(MIX_SINK), Some(&attr), StreamFlags::ADJUST_LATENCY, None, None).is_ok() {
+                inn.tab_streams.insert(key, st);
+            }
+            continue;
+        }
+        let st = inn.tab_streams.get_mut(&key).unwrap();
+        if st.get_state() != StreamState::Ready {
+            continue;
+        }
+        let Some(writable) = st.writable_size() else { continue };
+        let samples = TAB_AUDIO.take(key, writable / 2);
+        if samples.is_empty() {
+            continue;
+        }
+        let bytes: Vec<u8> = samples
+            .iter()
+            .flat_map(|s| ((*s as f32 * gain).clamp(-32768.0, 32767.0) as i16).to_le_bytes())
+            .collect();
+        let _ = st.write(&bytes, None, 0, SeekMode::Relative);
     }
 }
 

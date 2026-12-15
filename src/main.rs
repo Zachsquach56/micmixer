@@ -8,6 +8,7 @@ mod desktop;
 mod extension;
 mod media;
 mod model;
+mod tab_audio;
 mod updater;
 #[cfg(target_os = "linux")]
 mod pulse;
@@ -58,6 +59,9 @@ struct Settings {
     installed_version: Option<String>,
     #[serde(default)]
     installed_at: Option<u64>,
+    /// The user rolled back to a specific version: don't install updates until they resume.
+    #[serde(default)]
+    updates_paused: bool,
 }
 
 #[cfg(windows)]
@@ -164,6 +168,9 @@ struct MixerApp {
     /// Browsers already asked to reload an outdated extension this run.
     ext_reloaded: HashSet<String>,
     about: bool,
+    /// Version chosen in the About page's list, waiting for confirmation.
+    install_pick: Option<(updater::Version, bool)>,
+    versions_requested: bool,
 }
 
 enum SliderResult {
@@ -201,7 +208,7 @@ impl MixerApp {
         let ctx3 = cc.egui_ctx.clone();
         let media = media::Media::start(move || ctx3.request_repaint());
         let ctx4 = cc.egui_ctx.clone();
-        let updater = updater::Updater::start(move || ctx4.request_repaint());
+        let updater = updater::Updater::start(move || ctx4.request_repaint(), settings.updates_paused);
         let ext_dir = extension::ensure();
 
         #[cfg(target_os = "linux")]
@@ -249,6 +256,8 @@ impl MixerApp {
             ext_help: false,
             ext_reloaded: HashSet::new(),
             about: false,
+            install_pick: None,
+            versions_requested: false,
         }
     }
 
@@ -632,6 +641,47 @@ fn ago(secs: u64) -> String {
 }
 
 impl MixerApp {
+    /// Confirm installing a version picked on the About page.
+    fn install_dialog(&mut self, ctx: &egui::Context) {
+        let Some((v, newest)) = self.install_pick.clone() else { return };
+        let older = updater::newer(updater::VERSION, &v.version);
+        let mut choice = None;
+        let resp = egui::Modal::new(egui::Id::unique("install-version")).show(ctx, |ui| {
+            ui.set_max_width(380.0);
+            ui.heading(format!("{} version {}?", if older { "Go back to" } else { "Switch to" }, v.version));
+            ui.add_space(4.0);
+            ui.label(if newest {
+                "MicMixer will download it and ask you to restart. Automatic updates stay on.".to_string()
+            } else {
+                format!(
+                    "MicMixer will download it and ask you to restart. Automatic updates will be paused so you \
+                     stay on {}; use \"Resume automatic updates\" on the About page to come back.",
+                    v.version
+                )
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button(RichText::new(format!("Install {}", v.version)).strong()).clicked() {
+                    choice = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    choice = Some(false);
+                }
+            });
+        });
+        if resp.should_close() && choice.is_none() {
+            choice = Some(false);
+        }
+        if let Some(yes) = choice {
+            self.install_pick = None;
+            if yes {
+                self.settings.updates_paused = !newest;
+                save_settings(&self.settings);
+                self.updater.install_version(&v, newest);
+            }
+        }
+    }
+
     fn about_page(&mut self, ui: &mut egui::Ui) {
         let platform = if cfg!(windows) { "Windows" } else { "Linux" };
         let bullet = |ui: &mut egui::Ui, t: &str| {
@@ -677,6 +727,14 @@ impl MixerApp {
                         updater::State::Downloading(v) => (format!("Downloading {v}…"), None),
                         updater::State::Ready(v) => (format!("{v} is installed. Restart to use it."), Some(Color32::from_rgb(90, 210, 120))),
                         updater::State::Failed(e) => (e, Some(Color32::from_rgb(240, 180, 60))),
+                        updater::State::Paused(None) => (
+                            format!("Updates paused (staying on {})", updater::VERSION),
+                            Some(Color32::from_rgb(240, 180, 60)),
+                        ),
+                        updater::State::Paused(Some(v)) => (
+                            format!("Updates paused (staying on {}); {v} is available", updater::VERSION),
+                            Some(Color32::from_rgb(240, 180, 60)),
+                        ),
                     };
                     match col {
                         Some(c) => ui.colored_label(c, txt),
@@ -698,6 +756,11 @@ impl MixerApp {
                             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                         }
                     }
+                    if self.updater.is_paused() && ui.button("Resume automatic updates").clicked() {
+                        self.settings.updates_paused = false;
+                        save_settings(&self.settings);
+                        self.updater.resume();
+                    }
                     if ui.button("Release notes").clicked() {
                         open_url(&format!("https://github.com/{}/releases", updater::REPO));
                     }
@@ -706,6 +769,68 @@ impl MixerApp {
                     RichText::new("MicMixer checks for updates when it starts and every few hours, and installs them itself.")
                         .small()
                         .weak(),
+                );
+            });
+            ui.add_space(8.0);
+
+            // ---- Other versions (rollback) ----
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Other versions").strong());
+                    if ui.small_button("Refresh").clicked() {
+                        self.updater.load_versions();
+                    }
+                });
+                if matches!(self.updater.state(), updater::State::Disabled) {
+                    ui.label(RichText::new("Not available for this copy (not an installed release).").weak());
+                    return;
+                }
+                if !self.versions_requested {
+                    self.versions_requested = true;
+                    self.updater.load_versions();
+                }
+                match self.updater.versions() {
+                    None => {
+                        ui.label(RichText::new("Loading…").weak());
+                    }
+                    Some(Err(e)) => {
+                        ui.label(RichText::new(e).weak());
+                    }
+                    Some(Ok(list)) => {
+                        let newest = list.first().map(|v| v.version.clone()).unwrap_or_default();
+                        let busy = matches!(self.updater.state(), updater::State::Downloading(_));
+                        egui::Grid::new("versions").num_columns(3).spacing([16.0, 4.0]).show(ui, |ui| {
+                            for v in &list {
+                                ui.label(format!("{}{}", v.version, if v.version == newest { " (newest)" } else { "" }));
+                                ui.label(RichText::new(&v.date).weak());
+                                if v.version == updater::VERSION {
+                                    ui.label(RichText::new("installed").weak());
+                                } else if ui.add_enabled(!busy, egui::Button::new("Install")).clicked() {
+                                    self.install_pick = Some((v.clone(), v.version == newest));
+                                }
+                                ui.end_row();
+                            }
+                        });
+                        if list.len() <= 1 {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Versions from {} on appear here as they're released.",
+                                    updater::MIN_ROLLBACK
+                                ))
+                                .small()
+                                .weak(),
+                            );
+                        }
+                    }
+                }
+                ui.label(
+                    RichText::new(
+                        "Installing an older version pauses automatic updates so you stay on it; \
+                         \"Resume automatic updates\" above brings you back to the newest.",
+                    )
+                    .small()
+                    .weak(),
                 );
             });
             ui.add_space(8.0);
@@ -729,7 +854,8 @@ impl MixerApp {
                 } else {
                     bullet(ui, "Virtual mic: send your mic plus only the apps you tick into Discord, Zoom, OBS… (\"MicMixer Virtual Mic\").");
                 }
-                bullet(ui, "Start when you log in (minimized) and update itself automatically.");
+                bullet(ui, "With the extension, tick individual browser tabs to send just those tabs into a call. Ticked apps and tabs are listed first.");
+                bullet(ui, "Start when you log in (minimized) and update itself automatically, or go back to an earlier version (Other versions above).");
             });
             ui.add_space(8.0);
 
@@ -738,7 +864,7 @@ impl MixerApp {
                 ui.set_width(ui.available_width());
                 ui.label(RichText::new("What it can't do (yet)").strong());
                 bullet(ui, "Firefox tabs: per-tab control only works in Brave, Chrome and Edge.");
-                bullet(ui, "Send a single browser tab into a call: ticking a browser sends all its tabs. Use separate browsers for the call and the video to avoid echo.");
+                bullet(ui, "Send a single tab's copy-protected audio (e.g. Spotify's web player, Netflix) or sound a page generates itself (some web games) into a call. Ticking the whole browser does send those.");
                 bullet(ui, "Tab volume above 100%, or volume for sound a web page generates itself (some web games); those tabs can still be muted.");
                 bullet(ui, "Deafen you in Discord: Discord has no way for other programs to do that. Muting Discord's row silences it for you.");
                 bullet(ui, "Pause apps that don't support the system media controls.");
@@ -1040,10 +1166,15 @@ impl eframe::App for MixerApp {
         }
         self.tab_seen.retain(|k, _| live_tabs.contains(k));
         for list in tabs_by_row.values_mut() {
+            // Ticked (sent to the call) first, then playing, then the rest; alphabetical in each.
             list.sort_by(|a, b| {
                 let aa = active_tabs.contains(&(a.0, a.1.id));
                 let ba = active_tabs.contains(&(b.0, b.1.id));
-                ba.cmp(&aa).then(a.1.title.to_lowercase().cmp(&b.1.title.to_lowercase())).then(a.1.id.cmp(&b.1.id))
+                b.1.shared
+                    .cmp(&a.1.shared)
+                    .then(ba.cmp(&aa))
+                    .then(a.1.title.to_lowercase().cmp(&b.1.title.to_lowercase()))
+                    .then(a.1.id.cmp(&b.1.id))
             });
         }
 
@@ -1060,8 +1191,17 @@ impl eframe::App for MixerApp {
                 quiet.push(k.clone());
             }
         }
+        // Ticked apps (or browsers with ticked tabs) first, then the rest; alphabetical in each.
+        let ticked = |k: &String| {
+            self.settings.shared_apps.contains(k) || tabs_by_row.get(k).is_some_and(|t| t.iter().any(|(_, t)| t.shared))
+        };
         let sort = |v: &mut Vec<String>, rows: &HashMap<String, AppRow>| {
-            v.sort_by(|a, b| rows[a].name.to_lowercase().cmp(&rows[b].name.to_lowercase()).then(a.cmp(b)))
+            v.sort_by(|a, b| {
+                ticked(b)
+                    .cmp(&ticked(a))
+                    .then(rows[a].name.to_lowercase().cmp(&rows[b].name.to_lowercase()))
+                    .then(a.cmp(b))
+            })
         };
         sort(&mut active, &self.rows);
         sort(&mut quiet, &self.rows);
@@ -1177,6 +1317,9 @@ impl eframe::App for MixerApp {
                             s.vmic.enabled = on;
                             s.vmic.error = None;
                         }
+                        if !on {
+                            self.bridge.share_none();
+                        }
                         self.desk_approved = 100.0;
                         self.send(Cmd::Reconcile);
                     }
@@ -1273,6 +1416,12 @@ impl eframe::App for MixerApp {
                                 .on_disabled_hover_text("Turn on the virtual mic above to send apps into a call");
                             if cb.changed() {
                                 if on {
+                                    // The whole browser now goes to the call; don't send its tabs twice.
+                                    if let Some(tabs) = tabs_by_row.get(key) {
+                                        for (conn, t) in tabs.iter().filter(|(_, t)| t.shared) {
+                                            app.bridge.set_tab_shared(*conn, t.id, false);
+                                        }
+                                    }
                                     app.settings.shared_apps.push(key.clone());
                                     app.settings.shared_apps.sort();
                                 } else {
@@ -1342,8 +1491,24 @@ impl eframe::App for MixerApp {
                             for (conn, t) in tabs {
                                 let playing = active_tabs.contains(&(*conn, t.id));
                                 ui.horizontal(|ui| {
-                                    let indent = ui.spacing().interact_size.y + ui.spacing().item_spacing.x;
+                                    let indent = 12.0;
                                     ui.add_space(indent);
+                                    // Per-tab "send to call". Ticking the whole browser already sends
+                                    // every tab, so the tab boxes show ticked and are locked then.
+                                    let browser_ticked = app.settings.shared_apps.contains(key);
+                                    let mut on = t.shared || browser_ticked;
+                                    let cb = ui
+                                        .add_enabled(vmic_on && !browser_ticked, egui::Checkbox::without_text(&mut on))
+                                        .on_hover_text("Send this tab's sound into the call (virtual mic)")
+                                        .on_disabled_hover_text(if browser_ticked {
+                                            "The whole browser is being sent; untick it to choose tabs"
+                                        } else {
+                                            "Turn on the virtual mic above to send tabs into a call"
+                                        });
+                                    if cb.changed() {
+                                        app.bridge.set_tab_shared(*conn, t.id, on);
+                                    }
+                                    let indent = indent + cb.rect.width() + ui.spacing().item_spacing.x;
                                     let label = if t.site.is_empty() || t.title.contains(&t.site) {
                                         t.title.clone()
                                     } else {
@@ -1450,6 +1615,7 @@ impl eframe::App for MixerApp {
         self.boost_dialog(&ctx);
         self.menu_dialog(&ctx);
         self.ext_dialog(&ctx);
+        self.install_dialog(&ctx);
         self.reload_outdated_extensions();
         // Animate meters at 20 fps only while something is moving; otherwise just check once a
         // second (changes from the audio system trigger an immediate redraw anyway).

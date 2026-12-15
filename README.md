@@ -83,8 +83,10 @@ Notes:
 - Tab volume works on normal audio and video, such as YouTube, X, Twitch, Discord calls and most sites. Sound that a
   page generates itself (some web games) only responds to mute.
 - The website keeps its own volume slider, and MicMixer's tab slider scales on top of it.
-- Sending into calls is still per browser: ticking Brave sends all of Brave's tabs. To share a video in a call
-  without echo, run the call and the video in different browsers.
+- Each tab has its own "send to call" checkbox (with the virtual mic on): tick one tab or ten, and only those go
+  into the call, so a Discord call in another tab doesn't echo. Ticking the browser itself sends all its tabs.
+  Copy-protected audio (Spotify's web player, Netflix) and sound a page generates itself can't be sent per tab;
+  tick the whole browser for those. Shared tabs reach the call about a tenth of a second late.
 - Firefox isn't supported.
 
 ## Automatic updates
@@ -93,14 +95,20 @@ MicMixer checks this repository's Releases page when it starts (and every few ho
 it downloads it, replaces itself and shows **Restart now** at the bottom of the window. The only network request is
 an anonymous check to api.github.com. Updates work for the AppImage and the Windows .exe.
 
+**Going back to an earlier version:** About → **Other versions** → **Install** next to the version you want, then
+**Restart now**. Installing an older version pauses automatic updates so you stay on it; **Resume automatic
+updates** (About page) brings you back to the newest. Versions from 0.6.0 on are listed (older ones can't pause
+updates, so they'd update themselves straight back).
+
 ## Sending apps into a call (virtual mic)
 
 1. Tick **"Virtual mic: send my mic + the apps I tick into calls"**.
 2. In Discord / Zoom / OBS / Teams, choose as your microphone:
    - Linux: **"MicMixer Virtual Mic"**
    - Windows: **"CABLE Output (VB-Audio Virtual Cable)"**
-3. Tick the checkbox at the left of each app you want people on the call to hear.
-   Unticked apps, and any new app that starts making sound, play **only to you**.
+3. Tick the checkbox at the left of each app (or browser tab) you want people on the call to hear.
+   Unticked apps, and any new app that starts making sound, play **only to you**. Ticked apps and tabs are listed
+   first in each section, alphabetically.
 
 You still hear ticked apps normally. Ticks are remembered by app name.
 When MicMixer closes, the virtual mic is removed and every app goes back to your normal output.

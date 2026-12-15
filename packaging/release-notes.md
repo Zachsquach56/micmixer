@@ -12,12 +12,14 @@ After installing, MicMixer **updates itself**: it checks this page when it start
 ## Features
 - Per-app volume, mute and live level meters. Apps making sound are listed on top, quiet apps below, both alphabetical.
 - Per-tab volume, pause/play and mute for Brave / Chrome / Edge (with the extension), nested under the browser.
+- Send individual browser tabs into calls: tick one tab or ten; ticked apps and tabs are listed first.
 - Pause/play for desktop media apps that support the system media controls (Spotify, VLC, most players).
 - Microphone picker, level and mute.
 - Confirmation popup at every 10% step above 100%.
 - Virtual mic for Discord / Zoom / OBS: your mic plus only the apps you tick.
 - Start when you log in (optional), automatic updates.
 - About page: version, update status and "Check for updates now", what it can and can't do.
+- Go back to an earlier version (About → Other versions); automatic updates pause until you resume them.
 - Light on resources: level meters pause while the window is minimized, and background wake-ups are kept low.
 
 The Windows build has not been tested on real Windows hardware yet. Please report any problems.

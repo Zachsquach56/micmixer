@@ -32,6 +32,9 @@ pub struct TabEntry {
     /// Paused by MicMixer (cleared when it plays again).
     #[serde(default)]
     pub paused: bool,
+    /// Ticked: this tab's audio is sent into the virtual mic.
+    #[serde(default)]
+    pub shared: bool,
     /// 0..1 from the extension; stored here as a percentage.
     #[serde(default = "one")]
     pub volume: f32,
@@ -130,6 +133,28 @@ impl Bridge {
         self.send(conn, format!(r#"{{"type":"mute","tab":{tab},"muted":{muted}}}"#));
     }
 
+    /// Tick/untick a tab for the virtual mic.
+    pub fn set_tab_shared(&self, conn: u32, tab: i64, on: bool) {
+        self.tab_mut(conn, tab, |t| t.shared = on);
+        self.send(conn, format!(r#"{{"type":"share","tab":{tab},"on":{on}}}"#));
+    }
+
+    /// Stop sending every tab (e.g. the virtual mic was turned off).
+    pub fn share_none(&self) {
+        let conns: Vec<u32> = {
+            let mut b = self.browsers.lock().unwrap();
+            for c in b.values_mut() {
+                for t in &mut c.tabs {
+                    t.shared = false;
+                }
+            }
+            b.keys().copied().collect()
+        };
+        for c in conns {
+            self.send(c, r#"{"type":"share-none"}"#.into());
+        }
+    }
+
     pub fn set_tab_paused(&self, conn: u32, tab: i64, pause: bool) {
         self.tab_mut(conn, tab, |t| t.paused = pause);
         let kind = if pause { "pause" } else { "play" };
@@ -197,6 +222,7 @@ impl Bridge {
 
         self.senders.lock().unwrap().remove(&id);
         self.browsers.lock().unwrap().remove(&id);
+        crate::tab_audio::TAB_AUDIO.clear_connection(id);
         repaint();
     }
 
@@ -227,6 +253,15 @@ impl Bridge {
                             }
                             drop(b);
                             repaint();
+                        }
+                    }
+                }
+                // Audio of a shared tab: [tab u32][frame u32][rate u32][i16 stereo samples...]
+                Ok(Message::Binary(b)) => {
+                    if b.len() > 12 {
+                        let u = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+                        if u(8) == crate::tab_audio::RATE {
+                            crate::tab_audio::TAB_AUDIO.push((id, u(0) as i64, u(4)), &b[12..]);
                         }
                     }
                 }

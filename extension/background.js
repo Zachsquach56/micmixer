@@ -22,11 +22,46 @@ function browserName() {
 }
 
 // ---- Persistent state (survives the service worker being put to sleep) ----
-// volumes: { tabId: 0..1 }  seen: { tabId: true } (played sound)  paused: { tabId: true } (paused by MicMixer)
+// volumes: { tabId: 0..1 }  seen: { tabId: true } (played sound)  paused: { tabId: time } (paused by
+// MicMixer)  shared: { tabId: true } (audio sent to MicMixer's virtual mic)
 async function getState() {
-  const s = await chrome.storage.session.get(["volumes", "seen", "paused"]);
-  return { volumes: s.volumes || {}, seen: s.seen || {}, paused: s.paused || {} };
+  const s = await chrome.storage.session.get(["volumes", "seen", "paused", "shared"]);
+  return { volumes: s.volumes || {}, seen: s.seen || {}, paused: s.paused || {}, shared: s.shared || {} };
 }
+
+// ---- Sending a tab's audio to MicMixer's virtual mic ----
+async function startSharing(tabId) {
+  try {
+    await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ["share.js"] });
+    await chrome.tabs.sendMessage(tabId, { type: "share-start" });
+  } catch (e) {
+    // Pages like brave:// settings can't be shared.
+  }
+}
+async function stopSharing(tabId) {
+  try {
+    await chrome.tabs.sendMessage(tabId, { type: "share-stop" });
+  } catch (e) {}
+}
+
+// share.js in each shared tab/frame sends 48 kHz 16-bit stereo chunks; forward them as binary:
+// [tab id u32][frame id u32][sample rate u32][samples...], little-endian.
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== "micmixer-audio" || !port.sender || !port.sender.tab) return;
+  const tabId = port.sender.tab.id;
+  const frameId = port.sender.frameId || 0;
+  port.onMessage.addListener((msg) => {
+    if (!ws || ws.readyState !== WebSocket.OPEN || !msg || typeof msg.b64 !== "string") return;
+    const bin = atob(msg.b64);
+    const buf = new Uint8Array(12 + bin.length);
+    const dv = new DataView(buf.buffer);
+    dv.setUint32(0, tabId, true);
+    dv.setUint32(4, frameId, true);
+    dv.setUint32(8, 48000, true);
+    for (let i = 0; i < bin.length; i++) buf[12 + i] = bin.charCodeAt(i);
+    ws.send(buf);
+  });
+});
 async function setState(st) {
   await chrome.storage.session.set(st);
 }
@@ -68,10 +103,11 @@ async function buildState() {
     const vol = st.volumes[t.id] ?? 1;
     const muted = !!(t.mutedInfo && t.mutedInfo.muted);
     const paused = !!st.paused[t.id];
-    if (!(t.audible || muted || paused || vol !== 1 || st.seen[t.id])) continue;
+    const shared = !!st.shared[t.id];
+    if (!(t.audible || muted || paused || shared || vol !== 1 || st.seen[t.id])) continue;
     let site = "";
     try { site = new URL(t.url || t.pendingUrl || "").hostname.replace(/^www\./, ""); } catch (e) {}
-    out.push({ id: t.id, title: t.title || site || "Tab", site, audible: !!t.audible, muted, paused, volume: vol });
+    out.push({ id: t.id, title: t.title || site || "Tab", site, audible: !!t.audible, muted, paused, shared, volume: vol });
   }
   if (changed) await setState(st);
   return { type: "state", browser: browserName(), version: VERSION, tabs: out };
@@ -108,6 +144,22 @@ async function handle(msg) {
     await inPage(msg.tab, pagePlay, []);
     const st = await getState();
     delete st.paused[msg.tab];
+    await setState(st);
+  } else if (msg.type === "share") {
+    const st = await getState();
+    if (msg.on) {
+      st.shared[msg.tab] = true;
+      await setState(st);
+      await startSharing(msg.tab);
+    } else {
+      delete st.shared[msg.tab];
+      await setState(st);
+      await stopSharing(msg.tab);
+    }
+  } else if (msg.type === "share-none") {
+    const st = await getState();
+    for (const id of Object.keys(st.shared)) await stopSharing(Number(id));
+    st.shared = {};
     await setState(st);
   } else if (msg.type === "reload") {
     // MicMixer updated the extension's files on disk; load the new version.
@@ -157,6 +209,7 @@ chrome.tabs.onUpdated.addListener(async (tabId, info) => {
     const st = await getState();
     const v = st.volumes[tabId];
     if (v !== undefined && v !== 1) inPage(tabId, pageSetVolume, [v]); // a reload starts at 100%
+    if (st.shared[tabId]) startSharing(tabId); // keep sending after the page reloads/navigates
     if (st.paused[tabId]) {
       delete st.paused[tabId];
       await setState(st);
@@ -180,6 +233,7 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
   delete st.volumes[tabId];
   delete st.seen[tabId];
   delete st.paused[tabId];
+  delete st.shared[tabId];
   await setState(st);
   scheduleSend();
 });
