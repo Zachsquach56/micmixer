@@ -1,0 +1,79 @@
+# Publishes the downloads as a GitHub Release named after the version in Cargo.toml.
+# Bump `version` in Cargo.toml and push to main: GitHub builds the files, creates the
+# vX.Y.Z tag and the Release. Versions that already have a Release are skipped.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths: ["Cargo.toml", ".github/workflows/release.yml"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    # Releases (and the auto-updates that use them) come only from the public repository;
+    # the private development copy never publishes.
+    if: github.repository == 'Zachsquach56/micmixer'
+    runs-on: ubuntu-24.04
+    steps:
+      # This repository uses SHA-256 object IDs, which actions/checkout doesn't support yet,
+      # so clone with plain git (it detects the format automatically).
+      - name: Get the code
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git clone --depth 1 --branch "$GITHUB_REF_NAME" \
+            "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_WORKSPACE"
+          git -C "$GITHUB_WORKSPACE" log --oneline -1
+
+      - name: Work out the version
+        id: ver
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="v$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          echo "tag=$v" >> "$GITHUB_OUTPUT"
+          if gh release view "$v" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $v already exists; nothing to do."
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install build tools
+        if: steps.ver.outputs.exists == 'false'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpulse-dev mingw-w64 zip
+          rustup update stable
+          rustup default stable
+          rustup target add x86_64-pc-windows-gnu
+          # Ubuntu 24.04 blocks system-wide pip installs; use a private environment.
+          python3 -m venv "$HOME/zigenv"
+          "$HOME/zigenv/bin/pip" install ziglang cargo-zigbuild
+          echo "$HOME/zigenv/bin" >> "$GITHUB_PATH"
+          sudo curl -sSL -o /usr/local/bin/appimagetool \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          sudo chmod +x /usr/local/bin/appimagetool
+
+      - name: Build downloads
+        if: steps.ver.outputs.exists == 'false'
+        run: packaging/build-release.sh
+
+      - name: Publish release
+        if: steps.ver.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          gh release create "$TAG" \
+            --target "$GITHUB_REF_NAME" \
+            --title "MicMixer ${TAG#v}" \
+            --notes-file packaging/release-notes.md \
+            dist/MicMixer-x86_64.AppImage \
+            dist/MicMixer-Windows-x64.exe \
+            dist/MicMixer-Tab-Control-extension.zip

@@ -1,0 +1,906 @@
+//! Audio backend: talks to PulseAudio (or PipeWire through pipewire-pulse) on its own thread.
+//!
+//! The UI thread reads a `Shared` snapshot and sends `Cmd`s; this thread owns every libpulse object.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::rc::{Rc, Weak};
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use crate::model::*;
+use libpulse_binding as pulse;
+use pulse::callbacks::ListResult;
+use pulse::context::introspect::{SinkInputInfo, SinkInfo, SourceInfo};
+use pulse::context::subscribe::{Facility, InterestMaskSet, Operation as SubOp};
+use pulse::context::{Context, FlagSet as CtxFlags, State as CtxState};
+use pulse::def::BufferAttr;
+use pulse::mainloop::standard::{IterateResult, Mainloop};
+use pulse::proplist::{properties, Proplist};
+use pulse::sample::{Format, Spec};
+use pulse::stream::{FlagSet as StreamFlags, PeekResult, State as StreamState, Stream};
+use pulse::volume::{ChannelVolumes, Volume};
+
+/// Prefix used for every module argument / stream name we create, so we can recognise
+/// (and clean up) our own objects.
+const TAG: &str = "micmixer";
+const MIX_SINK: &str = "micmixer_mix";
+const VIRTUAL_MIC: &str = "micmixer_mic";
+const DESKTOP_LOOP_NAME: &str = "micmixer_desktop_loop";
+const MIC_LOOP_NAME: &str = "micmixer_mic_loop";
+const SHARE_SINK: &str = "micmixer_share";
+const HEAR_LOOP_NAME: &str = "micmixer_hear_loop";
+
+pub fn pct_of(cv: &ChannelVolumes) -> f32 {
+    cv.avg().0 as f32 * 100.0 / Volume::NORMAL.0 as f32
+}
+
+fn volumes(pct: f32, channels: u8) -> ChannelVolumes {
+    let mut cv = ChannelVolumes::default();
+    let v = (pct.max(0.0) / 100.0 * Volume::NORMAL.0 as f32).round() as u32;
+    cv.set(channels.max(1), Volume(v));
+    cv
+}
+
+/// Pick a friendly app name. Some apps report generic library names; fall back to the binary.
+fn app_name(p: &Proplist) -> String {
+    let get = |k: &str| p.get_str(k).filter(|s| !s.trim().is_empty());
+    let binary = get(properties::APPLICATION_PROCESS_BINARY);
+    let name = get(properties::APPLICATION_NAME);
+    let generic = |n: &str| {
+        let l = n.to_lowercase();
+        l.starts_with("webrtc")
+            || l.starts_with("alsa plug-in")
+            || l == "chromium input"
+            || l == "playstream"
+            || l == "audiostream"
+            || l == "sdl application"
+            || l == "openal soft"
+    };
+    let pick = match (&name, &binary) {
+        (Some(n), Some(b)) if generic(n) => b.clone(),
+        (Some(n), _) => n.clone(),
+        (None, Some(b)) => b.clone(),
+        (None, None) => get(properties::MEDIA_NAME).unwrap_or_else(|| "Unknown app".into()),
+    };
+    let mut c = pick.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => pick,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+
+enum MeterTarget {
+    Stream(u32),
+    Mic,
+}
+
+struct Meter {
+    stream: Rc<RefCell<Stream>>,
+    /// For stream meters: the sink the stream was on when created. For mic: unused.
+    sink: u32,
+}
+
+impl Drop for Meter {
+    fn drop(&mut self) {
+        if let Ok(mut s) = self.stream.try_borrow_mut() {
+            s.set_read_callback(None);
+            let _ = s.disconnect();
+        }
+    }
+}
+
+#[derive(Default)]
+struct VmicMods {
+    null_sink: Option<u32>,
+    remap: Option<u32>,
+    mic_loop: Option<(u32, String)>,
+    desk_loop: Option<(u32, String)>,
+    share_sink: Option<u32>,
+    hear_loop: Option<(u32, String)>,
+}
+
+#[derive(Default)]
+struct Inner {
+    /// sink index -> (monitor source name, monitor source index)
+    sinks: HashMap<u32, (String, u32)>,
+    sink_names: HashMap<String, u32>,
+    meters: HashMap<u32, Meter>,
+    failed_meters: HashSet<(u32, u32)>,
+    mic_meter: Option<(String, Meter)>,
+    mods: VmicMods,
+    our_modules: HashSet<u32>,
+    /// Module loads/unloads in flight; we wait for them before deciding anything else.
+    pending: u32,
+    stale_cleanup_done: bool,
+    vmic_failures: u32,
+    /// Stream moves already requested: stream index -> target sink.
+    moves: HashMap<u32, u32>,
+}
+
+#[derive(Default)]
+struct Flags {
+    sinks: Cell<bool>,
+    sources: Cell<bool>,
+    server: Cell<bool>,
+    dirty: Cell<bool>,
+}
+
+pub fn run(shared: Arc<Mutex<Shared>>, rx: Receiver<Cmd>, repaint: impl Fn() + Clone + 'static) {
+    loop {
+        match session(&shared, &rx, repaint.clone()) {
+            SessionEnd::Shutdown => return,
+            SessionEnd::Lost => {
+                {
+                    let mut s = shared.lock().unwrap();
+                    s.connected = false;
+                    s.streams.clear();
+                    s.vmic.active = false;
+                    s.vmic.desktop_stream = None;
+                }
+                repaint();
+                // Wait a bit before reconnecting, but stay responsive to Shutdown.
+                let until = Instant::now() + Duration::from_secs(1);
+                while Instant::now() < until {
+                    if let Ok(Cmd::Shutdown) = rx.try_recv() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        }
+    }
+}
+
+enum SessionEnd {
+    Shutdown,
+    Lost,
+}
+
+fn session(shared: &Arc<Mutex<Shared>>, rx: &Receiver<Cmd>, repaint: impl Fn() + Clone + 'static) -> SessionEnd {
+    let mut props = Proplist::new().unwrap();
+    let _ = props.set_str(properties::APPLICATION_NAME, "MicMixer");
+    let _ = props.set_str(properties::APPLICATION_ID, "io.github.micmixer");
+    let _ = props.set_str(properties::APPLICATION_ICON_NAME, "audio-input-microphone");
+
+    let Some(mut ml) = Mainloop::new() else { return SessionEnd::Lost };
+    let Some(ctx) = Context::new_with_proplist(&ml, "MicMixer", &props) else { return SessionEnd::Lost };
+    let ctx = Rc::new(RefCell::new(ctx));
+    if ctx.borrow_mut().connect(None, CtxFlags::NOFLAGS, None).is_err() {
+        return SessionEnd::Lost;
+    }
+
+    // Wait for the connection.
+    let start = Instant::now();
+    loop {
+        if let IterateResult::Quit(_) | IterateResult::Err(_) = ml.iterate(false) {
+            return SessionEnd::Lost;
+        }
+        match ctx.borrow().get_state() {
+            CtxState::Ready => break,
+            CtxState::Failed | CtxState::Terminated => return SessionEnd::Lost,
+            _ => {}
+        }
+        if start.elapsed() > Duration::from_secs(5) {
+            return SessionEnd::Lost;
+        }
+        if let Ok(Cmd::Shutdown) = rx.try_recv() {
+            return SessionEnd::Shutdown;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let inner = Rc::new(RefCell::new(Inner::default()));
+    let flags = Rc::new(Flags::default());
+    let events: Rc<RefCell<Vec<(Facility, SubOp, u32)>>> = Rc::default();
+
+    {
+        let mut s = shared.lock().unwrap();
+        s.connected = true;
+        s.streams.clear();
+    }
+
+    // Subscriptions.
+    {
+        let ev = events.clone();
+        let mut c = ctx.borrow_mut();
+        c.set_subscribe_callback(Some(Box::new(move |fac, op, idx| {
+            if let (Some(f), Some(o)) = (fac, op) {
+                ev.borrow_mut().push((f, o, idx));
+            }
+        })));
+        c.subscribe(
+            InterestMaskSet::SINK_INPUT | InterestMaskSet::SINK | InterestMaskSet::SOURCE | InterestMaskSet::SERVER,
+            |_| {},
+        );
+    }
+
+    // Server name (shown in the UI) + initial data.
+    {
+        let sh = shared.clone();
+        ctx.borrow().introspect().get_server_info(move |info| {
+            let mut s = sh.lock().unwrap();
+            s.server_name = info.server_name.as_deref().unwrap_or("").to_string();
+        });
+    }
+    flags.sinks.set(true);
+    flags.sources.set(true);
+    flags.server.set(true);
+    request_all_sink_inputs(&ctx, shared, &inner, &flags);
+    cleanup_stale_modules(&ctx, &inner, &flags);
+
+    let mut last_dirty_check = Instant::now();
+    loop {
+        match ml.iterate(false) {
+            IterateResult::Quit(_) | IterateResult::Err(_) => return SessionEnd::Lost,
+            IterateResult::Success(_) => {}
+        }
+        match ctx.borrow().get_state() {
+            CtxState::Failed | CtxState::Terminated => return SessionEnd::Lost,
+            _ => {}
+        }
+
+        // Subscription events.
+        let evs: Vec<_> = events.borrow_mut().drain(..).collect();
+        for (fac, op, idx) in evs {
+            match fac {
+                Facility::SinkInput => match op {
+                    SubOp::Removed => {
+                        let mut s = shared.lock().unwrap();
+                        s.streams.remove(&idx);
+                        if s.vmic.desktop_stream.map(|d| d.0) == Some(idx) {
+                            s.vmic.desktop_stream = None;
+                        }
+                        flags.dirty.set(true);
+                    }
+                    _ => request_sink_input(&ctx, shared, &inner, &flags, idx),
+                },
+                Facility::Sink => flags.sinks.set(true),
+                Facility::Source => flags.sources.set(true),
+                Facility::Server => flags.server.set(true),
+                _ => {}
+            }
+        }
+
+        if flags.sinks.replace(false) {
+            request_sinks(&ctx, &inner, &flags);
+        }
+        if flags.sources.replace(false) {
+            request_sources(&ctx, shared, &flags);
+        }
+        if flags.server.replace(false) {
+            let sh = shared.clone();
+            let fl = flags.clone();
+            ctx.borrow().introspect().get_server_info(move |info| {
+                let mut s = sh.lock().unwrap();
+                s.default_sink = info.default_sink_name.as_deref().unwrap_or("").to_string();
+                s.default_source = info.default_source_name.as_deref().unwrap_or("").to_string();
+                fl.dirty.set(true);
+            });
+        }
+
+        // Commands from the UI.
+        loop {
+            match rx.try_recv() {
+                Ok(Cmd::Shutdown) | Err(TryRecvError::Disconnected) => {
+                    shutdown(&mut ml, &ctx, &inner, shared);
+                    return SessionEnd::Shutdown;
+                }
+                Ok(cmd) => handle_cmd(&ctx, shared, &flags, cmd),
+                Err(TryRecvError::Empty) => break,
+            }
+        }
+
+        // Periodically re-check (covers meter streams that failed or finished connecting).
+        if last_dirty_check.elapsed() > Duration::from_millis(500) {
+            flags.dirty.set(true);
+            last_dirty_check = Instant::now();
+        }
+        if flags.dirty.replace(false) {
+            reconcile_meters(&ctx, shared, &inner, &repaint);
+            reconcile_vmic(&ctx, shared, &inner, &flags);
+            repaint();
+        }
+
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn handle_cmd(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, flags: &Rc<Flags>, cmd: Cmd) {
+    let mut intro = ctx.borrow().introspect();
+    match cmd {
+        Cmd::StreamVolume(list, pct) => {
+            for (idx, ch) in list {
+                intro.set_sink_input_volume(idx, &volumes(pct, ch), None);
+            }
+        }
+        Cmd::StreamMute(list, m) => {
+            for idx in list {
+                intro.set_sink_input_mute(idx, m, None);
+            }
+        }
+        Cmd::MicVolume(pct) => {
+            let s = shared.lock().unwrap();
+            if let Some(mic) = s.mic() {
+                intro.set_source_volume_by_name(&mic.name, &volumes(pct, mic.channels), None);
+            }
+        }
+        Cmd::MicMute(m) => {
+            let s = shared.lock().unwrap();
+            if !s.mic_name.is_empty() {
+                intro.set_source_mute_by_name(&s.mic_name, m, None);
+            }
+        }
+        Cmd::DesktopMixVolume(pct) => {
+            let s = shared.lock().unwrap();
+            if let Some((idx, ch)) = s.vmic.desktop_stream {
+                intro.set_sink_input_volume(idx, &volumes(pct, ch), None);
+            }
+        }
+        Cmd::Reconcile => flags.dirty.set(true),
+        Cmd::Shutdown => {}
+    }
+}
+
+fn store_sink_input(shared: &Arc<Mutex<Shared>>, inner: &Rc<RefCell<Inner>>, info: &SinkInputInfo) {
+    let media = info.proplist.get_str(properties::MEDIA_NAME).unwrap_or_default();
+    let ours = info.owner_module.is_some_and(|m| inner.borrow().our_modules.contains(&m))
+        || media.starts_with(TAG)
+        || info.proplist.get_str(properties::APPLICATION_ID).as_deref() == Some("io.github.micmixer");
+    let mut s = shared.lock().unwrap();
+    if ours {
+        if media == DESKTOP_LOOP_NAME {
+            s.vmic.desktop_stream = Some((info.index, info.volume.len()));
+            s.vmic.desktop_volume = pct_of(&info.volume);
+        }
+        return;
+    }
+    // Filter streams that are not meant to be user-controllable (e.g. other tools' peak monitors).
+    if !info.has_volume {
+        return;
+    }
+    let name = app_name(&info.proplist);
+    let peak = s.streams.get(&info.index).map(|e| e.peak).unwrap_or(0.0);
+    s.streams.insert(
+        info.index,
+        StreamEntry {
+            index: info.index,
+            app_key: name.to_lowercase(),
+            app_name: name,
+            sink: info.sink,
+            channels: info.volume.len(),
+            volume: pct_of(&info.volume),
+            muted: info.mute,
+            corked: info.corked,
+            peak,
+            pid: info
+                .proplist
+                .get_str(properties::APPLICATION_PROCESS_ID)
+                .and_then(|p| p.parse().ok())
+                .unwrap_or(0),
+            binary: info
+                .proplist
+                .get_str(properties::APPLICATION_PROCESS_BINARY)
+                .unwrap_or_default()
+                .to_lowercase(),
+        },
+    );
+}
+
+fn request_all_sink_inputs(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, inner: &Rc<RefCell<Inner>>, flags: &Rc<Flags>) {
+    let (sh, inn, fl) = (shared.clone(), inner.clone(), flags.clone());
+    ctx.borrow().introspect().get_sink_input_info_list(move |r| match r {
+        ListResult::Item(info) => store_sink_input(&sh, &inn, info),
+        _ => fl.dirty.set(true),
+    });
+}
+
+fn request_sink_input(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, inner: &Rc<RefCell<Inner>>, flags: &Rc<Flags>, idx: u32) {
+    let (sh, inn, fl) = (shared.clone(), inner.clone(), flags.clone());
+    ctx.borrow().introspect().get_sink_input_info(idx, move |r| match r {
+        ListResult::Item(info) => store_sink_input(&sh, &inn, info),
+        _ => fl.dirty.set(true),
+    });
+}
+
+fn request_sinks(ctx: &Rc<RefCell<Context>>, inner: &Rc<RefCell<Inner>>, flags: &Rc<Flags>) {
+    let collected: Rc<RefCell<Vec<(u32, String, String, u32)>>> = Rc::default();
+    let (inn, fl) = (inner.clone(), flags.clone());
+    ctx.borrow().introspect().get_sink_info_list(move |r: ListResult<&SinkInfo>| match r {
+        ListResult::Item(i) => collected.borrow_mut().push((
+            i.index,
+            i.name.as_deref().unwrap_or("").to_string(),
+            i.monitor_source_name.as_deref().unwrap_or("").to_string(),
+            i.monitor_source,
+        )),
+        ListResult::End => {
+            let mut inn = inn.borrow_mut();
+            inn.sinks.clear();
+            inn.sink_names.clear();
+            for (idx, name, mon, mon_idx) in collected.borrow_mut().drain(..) {
+                inn.sinks.insert(idx, (mon, mon_idx));
+                inn.sink_names.insert(name, idx);
+            }
+            fl.dirty.set(true);
+        }
+        ListResult::Error => {}
+    });
+}
+
+fn request_sources(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, flags: &Rc<Flags>) {
+    let collected: Rc<RefCell<Vec<SourceEntry>>> = Rc::default();
+    let (sh, fl) = (shared.clone(), flags.clone());
+    ctx.borrow().introspect().get_source_info_list(move |r: ListResult<&SourceInfo>| match r {
+        ListResult::Item(i) => {
+            let name = i.name.as_deref().unwrap_or("").to_string();
+            if i.monitor_of_sink.is_some() || name.starts_with(TAG) || name.is_empty() {
+                return;
+            }
+            collected.borrow_mut().push(SourceEntry {
+                description: i.description.as_deref().unwrap_or(&name).to_string(),
+                name,
+                channels: i.volume.len(),
+                volume: pct_of(&i.volume),
+                muted: i.mute,
+            });
+        }
+        ListResult::End => {
+            let mut v = std::mem::take(&mut *collected.borrow_mut());
+            v.sort_by_key(|a| a.description.to_lowercase());
+            sh.lock().unwrap().sources = v;
+            fl.dirty.set(true);
+        }
+        ListResult::Error => {}
+    });
+}
+
+fn new_meter(
+    ctx: &Rc<RefCell<Context>>,
+    shared: &Arc<Mutex<Shared>>,
+    device: &str,
+    monitor_stream: Option<u32>,
+    target: MeterTarget,
+    repaint: &(impl Fn() + Clone + 'static),
+) -> Option<Rc<RefCell<Stream>>> {
+    let spec = Spec { format: Format::FLOAT32NE, channels: 1, rate: 25 };
+    let mut props = Proplist::new()?;
+    let _ = props.set_str(properties::APPLICATION_ID, "io.github.micmixer");
+    let _ = props.set_str(properties::APPLICATION_NAME, "MicMixer");
+    let _ = props.set_str(properties::MEDIA_NAME, "micmixer_peak");
+    let stream = Stream::new_with_proplist(&mut ctx.borrow_mut(), "micmixer_peak", &spec, None, &mut props)?;
+    let stream = Rc::new(RefCell::new(stream));
+    {
+        let mut s = stream.borrow_mut();
+        if let Some(si) = monitor_stream {
+            s.set_monitor_stream(si).ok()?;
+        }
+        let weak: Weak<RefCell<Stream>> = Rc::downgrade(&stream);
+        let sh = shared.clone();
+        let rp = repaint.clone();
+        let _ = &rp;
+        s.set_read_callback(Some(Box::new(move |_len| {
+            let Some(st) = weak.upgrade() else { return };
+            let Ok(mut st) = st.try_borrow_mut() else { return };
+            let mut peak = 0.0f32;
+            let mut got = false;
+            loop {
+                match st.peek() {
+                    Ok(PeekResult::Empty) => break,
+                    Ok(PeekResult::Hole(_)) => {
+                        let _ = st.discard();
+                    }
+                    Ok(PeekResult::Data(d)) => {
+                        for c in d.chunks_exact(4) {
+                            let v = f32::from_ne_bytes([c[0], c[1], c[2], c[3]]).abs();
+                            if v.is_finite() {
+                                peak = peak.max(v);
+                            }
+                        }
+                        got = true;
+                        let _ = st.discard();
+                    }
+                    Err(_) => break,
+                }
+            }
+            if !got {
+                return;
+            }
+            let mut s = sh.lock().unwrap();
+            match target {
+                MeterTarget::Stream(i) => {
+                    if let Some(e) = s.streams.get_mut(&i) {
+                        e.peak = peak;
+                    }
+                }
+                MeterTarget::Mic => s.mic_peak = peak,
+            }
+        })));
+        let attr = BufferAttr {
+            maxlength: u32::MAX,
+            tlength: u32::MAX,
+            prebuf: u32::MAX,
+            minreq: u32::MAX,
+            fragsize: 4,
+        };
+        let fl = StreamFlags::DONT_MOVE
+            | StreamFlags::PEAK_DETECT
+            | StreamFlags::ADJUST_LATENCY
+            | StreamFlags::DONT_INHIBIT_AUTO_SUSPEND;
+        s.connect_record(Some(device), Some(&attr), fl).ok()?;
+    }
+    Some(stream)
+}
+
+fn reconcile_meters(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, inner: &Rc<RefCell<Inner>>, repaint: &(impl Fn() + Clone + 'static)) {
+    // Effective mic.
+    let (streams, mic_name) = {
+        let mut s = shared.lock().unwrap();
+        let exists = |n: &str| s.sources.iter().any(|x| x.name == n);
+        let mic = match &s.preferred_mic {
+            Some(p) if exists(p) => p.clone(),
+            _ if exists(&s.default_source) => s.default_source.clone(),
+            _ => s.sources.first().map(|x| x.name.clone()).unwrap_or_default(),
+        };
+        if s.mic_name != mic {
+            s.mic_name = mic.clone();
+            s.mic_peak = 0.0;
+        }
+        let streams: Vec<(u32, u32)> = s.streams.values().map(|e| (e.index, e.sink)).collect();
+        (streams, mic)
+    };
+
+    let mut inn = inner.borrow_mut();
+    let live: HashSet<u32> = streams.iter().map(|x| x.0).collect();
+
+    // Drop meters for gone / moved / failed streams.
+    let mut drop_list = vec![];
+    for (idx, m) in inn.meters.iter() {
+        let moved = streams.iter().any(|(i, s)| i == idx && *s != m.sink);
+        let failed = matches!(m.stream.borrow().get_state(), StreamState::Failed | StreamState::Terminated);
+        if !live.contains(idx) || moved || failed {
+            drop_list.push((*idx, failed && !moved));
+        }
+    }
+    for (idx, failed) in drop_list {
+        if let Some(m) = inn.meters.remove(&idx) {
+            if failed {
+                inn.failed_meters.insert((idx, m.sink));
+            }
+        }
+    }
+    inn.failed_meters.retain(|(i, _)| live.contains(i));
+
+    for (idx, sink) in streams {
+        if inn.meters.contains_key(&idx) || inn.failed_meters.contains(&(idx, sink)) {
+            continue;
+        }
+        let Some((_, mon_idx)) = inn.sinks.get(&sink).cloned() else { continue };
+        match new_meter(ctx, shared, &mon_idx.to_string(), Some(idx), MeterTarget::Stream(idx), repaint) {
+            Some(st) => {
+                inn.meters.insert(idx, Meter { stream: st, sink });
+            }
+            None => {
+                inn.failed_meters.insert((idx, sink));
+            }
+        }
+    }
+
+    // Mic meter.
+    let need_new = match &inn.mic_meter {
+        Some((n, m)) => {
+            *n != mic_name || matches!(m.stream.borrow().get_state(), StreamState::Failed | StreamState::Terminated)
+        }
+        None => true,
+    };
+    if need_new {
+        inn.mic_meter = None;
+        if !mic_name.is_empty() {
+            if let Some(st) = new_meter(ctx, shared, &mic_name, None, MeterTarget::Mic, repaint) {
+                inn.mic_meter = Some((mic_name, Meter { stream: st, sink: u32::MAX }));
+            }
+        }
+    }
+}
+
+fn load_module(
+    ctx: &Rc<RefCell<Context>>,
+    inner: &Rc<RefCell<Inner>>,
+    shared: &Arc<Mutex<Shared>>,
+    flags: &Rc<Flags>,
+    name: &str,
+    args: String,
+    store: impl Fn(&mut VmicMods, u32) + 'static,
+) {
+    inner.borrow_mut().pending += 1;
+    let (inn, sh, fl) = (inner.clone(), shared.clone(), flags.clone());
+    let what = name.to_string();
+    ctx.borrow().introspect().load_module(name, &args, move |idx| {
+        let mut i = inn.borrow_mut();
+        i.pending -= 1;
+        fl.dirty.set(true);
+        if idx == u32::MAX {
+            i.vmic_failures += 1;
+            sh.lock().unwrap().vmic.error = Some(format!("Audio server refused to load {what}"));
+            return;
+        }
+        i.our_modules.insert(idx);
+        store(&mut i.mods, idx);
+    });
+}
+
+fn unload_module(ctx: &Rc<RefCell<Context>>, inner: &Rc<RefCell<Inner>>, flags: &Rc<Flags>, idx: u32) {
+    inner.borrow_mut().pending += 1;
+    let (inn, fl) = (inner.clone(), flags.clone());
+    ctx.borrow().introspect().unload_module(idx, move |_| {
+        let mut i = inn.borrow_mut();
+        i.pending -= 1;
+        i.our_modules.remove(&idx);
+        fl.dirty.set(true);
+    });
+}
+
+/// Remove virtual-mic modules left behind by a previous run that was killed.
+fn cleanup_stale_modules(ctx: &Rc<RefCell<Context>>, inner: &Rc<RefCell<Inner>>, flags: &Rc<Flags>) {
+    inner.borrow_mut().pending += 1;
+    let found: Rc<RefCell<Vec<u32>>> = Rc::default();
+    let (inn, fl, c) = (inner.clone(), flags.clone(), ctx.clone());
+    ctx.borrow().introspect().get_module_info_list(move |r| match r {
+        ListResult::Item(m) => {
+            if m.argument.as_deref().is_some_and(|a| a.contains(TAG)) {
+                found.borrow_mut().push(m.index);
+            }
+        }
+        _ => {
+            let list = std::mem::take(&mut *found.borrow_mut());
+            {
+                let mut i = inn.borrow_mut();
+                i.pending -= 1;
+                i.stale_cleanup_done = true;
+            }
+            // Unload remote loopbacks first, the sink last.
+            for idx in list.into_iter().rev() {
+                let Ok(ctxb) = c.try_borrow() else { continue };
+                inn.borrow_mut().pending += 1;
+                let (inn2, fl2) = (inn.clone(), fl.clone());
+                ctxb.introspect().unload_module(idx, move |_| {
+                    inn2.borrow_mut().pending -= 1;
+                    fl2.dirty.set(true);
+                });
+            }
+            fl.dirty.set(true);
+        }
+    });
+}
+
+impl VmicMods {
+    /// Module indices in safe unload order (loopbacks first, sinks last).
+    fn unload_order(self) -> Vec<u32> {
+        [
+            self.mic_loop.map(|m| m.0),
+            self.desk_loop.map(|m| m.0),
+            self.hear_loop.map(|m| m.0),
+            self.remap,
+            self.share_sink,
+            self.null_sink,
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+}
+
+/// Index of the user's real output device (the default sink, unless that is one of ours).
+fn real_default_sink(shared: &Arc<Mutex<Shared>>, inner: &Rc<RefCell<Inner>>) -> Option<(u32, String)> {
+    let name = shared.lock().unwrap().default_sink.clone();
+    if name.is_empty() || name.starts_with(TAG) {
+        return None;
+    }
+    inner.borrow().sink_names.get(&name).map(|i| (*i, name))
+}
+
+/// Move ticked apps' streams onto the shared sink and everything else off it.
+fn reconcile_routing(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, inner: &Rc<RefCell<Inner>>) {
+    let share_idx = inner.borrow().sink_names.get(SHARE_SINK).copied();
+    let Some(share_idx) = share_idx else {
+        inner.borrow_mut().moves.clear();
+        return;
+    };
+    let Some((default_idx, _)) = real_default_sink(shared, inner) else { return };
+    let (active, wanted): (bool, Vec<(u32, u32)>) = {
+        let s = shared.lock().unwrap();
+        let active = s.vmic.enabled;
+        let list = s
+            .streams
+            .values()
+            .filter_map(|e| {
+                let target = if active && s.shared_apps.contains(&e.app_key) {
+                    share_idx
+                } else if e.sink == share_idx {
+                    default_idx
+                } else {
+                    return None;
+                };
+                (e.sink != target).then_some((e.index, target))
+            })
+            .collect();
+        (active, list)
+    };
+    let _ = active;
+    let mut inn = inner.borrow_mut();
+    let live: HashSet<u32> = wanted.iter().map(|w| w.0).collect();
+    inn.moves.retain(|k, _| live.contains(k));
+    let mut intro = ctx.borrow().introspect();
+    for (idx, target) in wanted {
+        if inn.moves.get(&idx) == Some(&target) {
+            continue;
+        }
+        inn.moves.insert(idx, target);
+        intro.move_sink_input_by_index(idx, target, None);
+    }
+}
+
+fn reconcile_vmic(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, inner: &Rc<RefCell<Inner>>, flags: &Rc<Flags>) {
+    {
+        let i = inner.borrow();
+        if i.pending > 0 || !i.stale_cleanup_done {
+            return;
+        }
+    }
+    let (enabled, mic) = {
+        let s = shared.lock().unwrap();
+        (s.vmic.enabled, s.mic_name.clone())
+    };
+    let default_sink = real_default_sink(shared, inner).map(|d| d.1).unwrap_or_default();
+
+    if !enabled {
+        // Send shared apps back to the speakers first, then remove our devices.
+        reconcile_routing(ctx, shared, inner);
+        let mods = std::mem::take(&mut inner.borrow_mut().mods);
+        for idx in mods.unload_order() {
+            unload_module(ctx, inner, flags, idx);
+        }
+        inner.borrow_mut().vmic_failures = 0;
+        let mut s = shared.lock().unwrap();
+        s.vmic.active = false;
+        s.vmic.error = None;
+        s.vmic.desktop_stream = None;
+        return;
+    }
+
+    if inner.borrow().vmic_failures >= 3 {
+        // Do not hammer the server; the error is shown in the UI.
+        return;
+    }
+
+    let mods = {
+        let i = inner.borrow();
+        (
+            i.mods.null_sink.is_some(),
+            i.mods.share_sink.is_some(),
+            i.mods.remap.is_some(),
+            i.mods.mic_loop.clone(),
+            i.mods.desk_loop.is_some(),
+            i.mods.hear_loop.clone(),
+        )
+    };
+    let (has_mix, has_share, has_remap, mic_loop, has_desk, hear_loop) = mods;
+
+    if !has_mix {
+        load_module(
+            ctx,
+            inner,
+            shared,
+            flags,
+            "module-null-sink",
+            format!("sink_name={MIX_SINK} sink_properties='device.description=\"MicMixer Mix (internal)\"'"),
+            |m, i| m.null_sink = Some(i),
+        );
+        return;
+    }
+    if !has_share {
+        load_module(
+            ctx,
+            inner,
+            shared,
+            flags,
+            "module-null-sink",
+            format!("sink_name={SHARE_SINK} sink_properties='device.description=\"MicMixer Shared Apps (internal)\"'"),
+            |m, i| m.share_sink = Some(i),
+        );
+        return;
+    }
+    if !has_remap {
+        load_module(
+            ctx,
+            inner,
+            shared,
+            flags,
+            "module-remap-source",
+            format!(
+                "master={MIX_SINK}.monitor source_name={VIRTUAL_MIC} \
+                 source_properties='device.description=\"MicMixer Virtual Mic\"'"
+            ),
+            |m, i| m.remap = Some(i),
+        );
+        return;
+    }
+
+    let loop_args = |src: &str, sink: &str, name: &str| {
+        format!("source={src} sink={sink} latency_msec=20 sink_input_properties=media.name={name}")
+    };
+    // Mic -> mix (follows the chosen mic).
+    match &mic_loop {
+        Some((idx, src)) if *src != mic => {
+            let idx = *idx;
+            inner.borrow_mut().mods.mic_loop = None;
+            unload_module(ctx, inner, flags, idx);
+            return;
+        }
+        None if !mic.is_empty() => {
+            let m2 = mic.clone();
+            let args = loop_args(&mic, MIX_SINK, MIC_LOOP_NAME);
+            load_module(ctx, inner, shared, flags, "module-loopback", args, move |m, i| m.mic_loop = Some((i, m2.clone())));
+            return;
+        }
+        _ => {}
+    }
+    // Shared apps -> mix.
+    if !has_desk {
+        let args = loop_args(&format!("{SHARE_SINK}.monitor"), MIX_SINK, DESKTOP_LOOP_NAME);
+        load_module(ctx, inner, shared, flags, "module-loopback", args, |m, i| m.desk_loop = Some((i, SHARE_SINK.into())));
+        return;
+    }
+    // Shared apps -> your speakers/headphones, so you still hear them (follows the default output).
+    match &hear_loop {
+        Some((idx, sink)) if *sink != default_sink => {
+            let idx = *idx;
+            inner.borrow_mut().mods.hear_loop = None;
+            unload_module(ctx, inner, flags, idx);
+            return;
+        }
+        None if !default_sink.is_empty() => {
+            let d2 = default_sink.clone();
+            let args = loop_args(&format!("{SHARE_SINK}.monitor"), &default_sink, HEAR_LOOP_NAME);
+            load_module(ctx, inner, shared, flags, "module-loopback", args, move |m, i| m.hear_loop = Some((i, d2.clone())));
+            return;
+        }
+        _ => {}
+    }
+
+    reconcile_routing(ctx, shared, inner);
+    let mut s = shared.lock().unwrap();
+    s.vmic.active = true;
+    s.vmic.error = None;
+}
+
+fn shutdown(ml: &mut Mainloop, ctx: &Rc<RefCell<Context>>, inner: &Rc<RefCell<Inner>>, shared: &Arc<Mutex<Shared>>) {
+    {
+        let mut i = inner.borrow_mut();
+        i.meters.clear();
+        i.mic_meter = None;
+    }
+    let flags = Rc::new(Flags::default());
+    // Wait for in-flight loads so their modules can be unloaded too.
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    while inner.borrow().pending > 0 && Instant::now() < deadline {
+        ml.iterate(false);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // Put shared apps back on the real output before removing the shared sink.
+    shared.lock().unwrap().vmic.enabled = false;
+    inner.borrow_mut().moves.clear();
+    reconcile_routing(ctx, shared, inner);
+    let mods = std::mem::take(&mut inner.borrow_mut().mods);
+    for idx in mods.unload_order() {
+        unload_module(ctx, inner, &flags, idx);
+    }
+    while inner.borrow().pending > 0 && Instant::now() < deadline {
+        ml.iterate(false);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    ctx.borrow_mut().disconnect();
+    shared.lock().unwrap().connected = false;
+}
