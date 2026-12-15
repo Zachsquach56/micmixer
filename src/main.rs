@@ -1,6 +1,7 @@
 // No console window on Windows.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod autostart;
 mod bridge;
 #[cfg(target_os = "linux")]
 mod desktop;
@@ -49,7 +50,7 @@ struct Settings {
     /// Apps (by lower-case name) that are sent into the virtual mic.
     #[serde(default)]
     shared_apps: Vec<String>,
-    /// Linux: the user said "don't ask again" about adding MicMixer to the app menu.
+    /// Linux: the user said "don't ask again" about installing the AppImage.
     #[serde(default)]
     menu_prompt_dismissed: bool,
 }
@@ -140,9 +141,15 @@ struct MixerApp {
     tab_seen: HashMap<(u32, i64), Instant>,
     /// Tabs are capped at 100%, so this never changes; it only satisfies `approved_mut`.
     tab_approved: f32,
-    /// Linux: show the "add to app menu" prompt.
+    /// Linux: show the "install MicMixer" prompt.
     menu_prompt: bool,
+    /// Linux: running from a download location rather than the installed copy.
     menu_missing: bool,
+    /// Install dialog option.
+    install_autostart: bool,
+    /// Started with --minimized (e.g. at login); minimize on the first frame.
+    start_minimized: bool,
+    autostart_on: bool,
     menu_msg: Option<(bool, String)>,
     media: media::Media,
     updater: Arc<updater::Updater>,
@@ -188,8 +195,10 @@ impl MixerApp {
         #[cfg(target_os = "linux")]
         let menu_missing = {
             desktop::refresh_if_moved();
-            desktop::status() == desktop::MenuStatus::Missing
+            desktop::status() == desktop::Status::NotInstalled
         };
+        autostart::refresh();
+        let autostart_on = autostart::enabled();
         #[cfg(not(target_os = "linux"))]
         let menu_missing = false;
         let menu_prompt = menu_missing && !settings.menu_prompt_dismissed;
@@ -218,6 +227,9 @@ impl MixerApp {
             tab_approved: 100.0,
             menu_prompt,
             menu_missing,
+            install_autostart: false,
+            start_minimized: std::env::args().any(|a| a == "--minimized"),
+            autostart_on,
             menu_msg: None,
             media,
             updater,
@@ -489,23 +501,28 @@ impl MixerApp {
         }
     }
 
-    /// Linux only: offer to add MicMixer to the app menu (needed to pin it to the panel).
+    /// Linux only: offer to install the AppImage (move to ~/Applications, add to the menu so it can
+    /// be pinned, optionally start at login), then relaunch from there.
     fn menu_dialog(&mut self, ctx: &egui::Context) {
         if !self.menu_prompt || self.boost.is_some() {
             return;
         }
         let mut choice: Option<u8> = None;
-        let resp = egui::Modal::new(egui::Id::unique("menu")).show(ctx, |ui| {
-            ui.set_max_width(360.0);
-            ui.heading("Add MicMixer to your app menu?");
+        let mut autostart = self.install_autostart;
+        let resp = egui::Modal::new(egui::Id::unique("install")).show(ctx, |ui| {
+            ui.set_max_width(380.0);
+            ui.heading("Install MicMixer?");
             ui.add_space(4.0);
             ui.label(
-                "This adds MicMixer and its icon to your Menu, so you can launch it from there and \
-                 pin it to your panel/taskbar. Nothing is installed system-wide.",
+                "MicMixer will move itself to your Applications folder, add itself and its icon to your \
+                 Menu (so you can pin it to the panel), and restart from there. No password needed; \
+                 updates install automatically.",
             );
+            ui.add_space(6.0);
+            ui.checkbox(&mut autostart, "Start MicMixer when I log in");
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button(RichText::new("Add to menu").strong()).clicked() {
+                if ui.button(RichText::new("Install").strong()).clicked() {
                     choice = Some(0);
                 }
                 if ui.button("Not now").clicked() {
@@ -516,6 +533,7 @@ impl MixerApp {
                 }
             });
         });
+        self.install_autostart = autostart;
         if resp.should_close() && choice.is_none() {
             choice = Some(1);
         }
@@ -523,14 +541,16 @@ impl MixerApp {
             Some(0) => {
                 self.menu_prompt = false;
                 #[cfg(target_os = "linux")]
-                {
-                    self.menu_msg = Some(match desktop::install() {
-                        Ok(()) => {
+                match desktop::install(autostart) {
+                    Ok(dest) => {
+                        if desktop::relaunch(&dest) {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        } else {
                             self.menu_missing = false;
-                            (true, "Added. To pin it: open the Menu, right-click MicMixer > Add to panel.".into())
+                            self.menu_msg = Some((true, format!("Installed to {}. Start it from the Menu.", dest.display())));
                         }
-                        Err(e) => (false, format!("Couldn't add to the menu: {e}")),
-                    });
+                    }
+                    Err(e) => self.menu_msg = Some((false, format!("Couldn't install: {e}"))),
                 }
             }
             Some(1) => self.menu_prompt = false,
@@ -683,6 +703,9 @@ impl eframe::App for MixerApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if std::mem::take(&mut self.start_minimized) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.2);
         self.last_frame = now;
@@ -1147,8 +1170,17 @@ impl eframe::App for MixerApp {
                         self.ext_help = true;
                     }
                     if self.menu_missing && !self.menu_prompt {
-                        if ui.small_button("Add to app menu").clicked() {
+                        if ui.small_button("Install").on_hover_text("Move MicMixer to Applications and add it to the Menu").clicked() {
                             self.menu_prompt = true;
+                        }
+                    }
+                    if autostart::available() {
+                        let mut on = self.autostart_on;
+                        if ui.checkbox(&mut on, RichText::new("Start when I log in").small()).changed() {
+                            match autostart::set(on) {
+                                Ok(()) => self.autostart_on = on,
+                                Err(e) => self.menu_msg = Some((false, format!("Couldn't change startup: {e}"))),
+                            }
                         }
                     }
                 });

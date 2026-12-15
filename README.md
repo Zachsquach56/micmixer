@@ -7,32 +7,39 @@ Per-app volume mixer with a microphone control and a virtual mic for calls.
 
 ## Download
 
-Grab the latest `MicMixer-Windows-x64.exe`, `MicMixer-x86_64.AppImage` and (optional) `MicMixer-Tab-Control-extension.zip` from the **Releases** page (right side of the repository page).
+From the **Releases** page (right side of the repository page):
+- **Windows:** `MicMixer-Setup.exe` (setup wizard). `MicMixer-Windows-x64.exe` is a portable no-install version.
+- **Linux:** `MicMixer-x86_64.AppImage` (installs itself on first run).
 
 ## Install on Linux
 
 1. Download `MicMixer-x86_64.AppImage`.
 2. Right-click it → Properties → Permissions → tick "Allow executing file as program"
    (or in a terminal: `chmod +x MicMixer-x86_64.AppImage`).
-3. Double-click it.
+3. Double-click it, and click **Install** when asked (tick "Start MicMixer when I log in" if you want).
 
-Nothing else to install. Settings are saved in `~/.config/micmixer/settings.json`.
+Installing moves MicMixer to `~/Applications/MicMixer.AppImage`, adds it and its icon to your Menu, and restarts it
+from there. No password is needed and nothing is installed system-wide. If you clicked "Not now", the **Install**
+button at the bottom of the window does the same.
 
-**Pinning to the panel:** on first launch MicMixer asks to add itself to your app menu (click **Add to menu**).
-Then open the Menu, right-click **MicMixer → Add to panel**. If you said "Not now", use the
-**Add to app menu** button at the bottom of the window. If you move the AppImage later, the menu entry
-updates itself the next time you start it.
+**Pinning to the panel:** open the Menu, right-click **MicMixer → Add to panel**.
+
+Settings are saved in `~/.config/micmixer/settings.json`. To uninstall, delete `~/Applications/MicMixer.AppImage`,
+`~/.local/share/applications/micmixer.desktop` and (if present) `~/.config/autostart/micmixer.desktop`.
 
 ## Install on Windows
 
-1. Download `MicMixer-Windows-x64.exe` and double-click it. There's no installer.
+1. Download `MicMixer-Setup.exe` and double-click it.
 2. Windows SmartScreen may say "Windows protected your PC", because the app isn't code-signed.
    Click **More info → Run anyway**.
-3. To send apps into calls you also need the free **VB-CABLE** driver: download it from
-   https://vb-audio.com/Cable/, unzip it, right-click `VBCABLE_Setup_x64.exe` → **Run as administrator** →
-   Install Driver, then restart your PC. MicMixer shows a "Get VB-CABLE" button if it's missing.
+3. Follow the wizard. It installs to `%LOCALAPPDATA%\Programs\MicMixer` (no admin rights needed), adds Start menu and
+   (optionally) desktop shortcuts, can start MicMixer with Windows, and registers an uninstaller under
+   **Settings → Apps**.
+4. To send apps into calls you also need the free **VB-CABLE** driver. The wizard's "Get VB-CABLE" option opens the
+   download page: unzip it, right-click `VBCABLE_Setup_x64.exe` → **Run as administrator** → Install Driver, then
+   restart your PC. MicMixer also shows a "Get VB-CABLE" button if it's missing.
 
-Settings are saved in `%APPDATA%\MicMixer\settings.json`.
+Settings are saved in `%APPDATA%\MicMixer\settings.json` (kept if you uninstall).
 
 ## Using it
 
@@ -43,6 +50,7 @@ Settings are saved in `%APPDATA%\MicMixer\settings.json`.
   Turning it back down re-arms those confirmations.
 - **Mute**: the speaker button on each row.
 - **Microphone**: pick which mic at the top (or leave it on "System default"), set its level and mute.
+- **Start when I log in**: checkbox at the bottom of the window (starts MicMixer minimized).
 
 ## Pause / play
 
@@ -124,7 +132,7 @@ Windows .exe, either on Windows (`cargo build --release`) or cross-compiled from
 
     cargo build --release --target x86_64-pc-windows-gnu
 
-Everything at once (AppImage, .exe, extension zip into `dist/`):
+Everything at once (AppImage, Windows installer + .exe, extension zip into `dist/`; also needs `nsis`):
 
     packaging/build-release.sh
 

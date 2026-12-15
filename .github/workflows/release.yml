@@ -48,7 +48,7 @@ jobs:
         if: steps.ver.outputs.exists == 'false'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libpulse-dev mingw-w64 zip
+          sudo apt-get install -y libpulse-dev mingw-w64 nsis zip
           rustup update stable
           rustup default stable
           rustup target add x86_64-pc-windows-gnu
@@ -75,5 +75,6 @@ jobs:
             --title "MicMixer ${TAG#v}" \
             --notes-file packaging/release-notes.md \
             dist/MicMixer-x86_64.AppImage \
+            dist/MicMixer-Setup.exe \
             dist/MicMixer-Windows-x64.exe \
             dist/MicMixer-Tab-Control-extension.zip
