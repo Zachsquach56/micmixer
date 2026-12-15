@@ -6,7 +6,7 @@
 (() => {
   if (window.__micmixerShare) return;
   const RATE = 48000;
-  const st = { ctx: null, proc: null, port: null, timer: null, elements: new Map() };
+  const st = { ctx: null, proc: null, port: null, timer: null, elements: new Map(), starting: false };
   window.__micmixerShare = st;
 
   function toBase64(bytes) {
@@ -52,31 +52,66 @@
     if (st.ctx && st.ctx.state === "suspended") st.ctx.resume().catch(() => {});
   }
 
-  function start() {
-    if (st.ctx) return;
-    st.ctx = new AudioContext({ sampleRate: RATE });
-    st.proc = st.ctx.createScriptProcessor(4096, 2, 2);
-    // The processor only runs when connected to the output; route it through a silent gain so
-    // nothing is played twice.
-    const silent = st.ctx.createGain();
-    silent.gain.value = 0;
-    st.proc.connect(silent);
-    silent.connect(st.ctx.destination);
-    st.proc.onaudioprocess = (e) => {
+  const send = (int16) => {
+    if (st.port) st.port.postMessage({ b64: toBase64(new Uint8Array(int16.buffer)) });
+  };
+
+  // Preferred: an AudioWorklet on the audio thread. Fallback (if a site blocks it): the older
+  // ScriptProcessor on the main thread, which can click when the page is busy.
+  async function makeProcessor(ctx) {
+    try {
+      await ctx.audioWorklet.addModule(chrome.runtime.getURL("capture-worklet.js"));
+      const node = new AudioWorkletNode(ctx, "micmixer-capture", {
+        numberOfInputs: 1,
+        numberOfOutputs: 1,
+        outputChannelCount: [2],
+        channelCount: 2,
+        channelCountMode: "explicit",
+      });
+      node.port.onmessage = (e) => send(e.data);
+      st.mode = "worklet";
+      return node;
+    } catch (e) {
+      return makeScriptProcessor(ctx);
+    }
+  }
+
+  function makeScriptProcessor(ctx) {
+    st.mode = "fallback";
+    const proc = ctx.createScriptProcessor(4096, 2, 2);
+    proc.onaudioprocess = (e) => {
       const l = e.inputBuffer.getChannelData(0);
       const r = e.inputBuffer.numberOfChannels > 1 ? e.inputBuffer.getChannelData(1) : l;
       let peak = 0;
       for (let i = 0; i < l.length; i++) peak = Math.max(peak, Math.abs(l[i]), Math.abs(r[i]));
-      if (peak < 1e-5 || !st.port) return; // silence: send nothing
+      if (peak < 1e-5) return; // silence: send nothing
       const out = new Int16Array(l.length * 2);
       for (let i = 0; i < l.length; i++) {
         out[2 * i] = Math.max(-32768, Math.min(32767, l[i] * 32767));
         out[2 * i + 1] = Math.max(-32768, Math.min(32767, r[i] * 32767));
       }
-      st.port.postMessage({ b64: toBase64(new Uint8Array(out.buffer)) });
+      send(out);
     };
+    return proc;
+  }
+
+  async function start() {
+    if (st.ctx || st.starting) return;
+    st.starting = true;
+    const ctx = new AudioContext({ sampleRate: RATE });
+    const proc = await makeProcessor(ctx);
+    st.starting = false;
+    st.ctx = ctx;
+    st.proc = proc;
+    // The processor only runs when connected to the output; route it through a silent gain so
+    // nothing is played twice.
+    const silent = ctx.createGain();
+    silent.gain.value = 0;
+    proc.connect(silent);
+    silent.connect(ctx.destination);
     st.port = chrome.runtime.connect({ name: "micmixer-audio" });
     st.port.onDisconnect.addListener(stop);
+    st.port.postMessage({ mode: st.mode });
     scan();
     st.timer = setInterval(scan, 1000);
   }

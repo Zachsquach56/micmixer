@@ -10,6 +10,7 @@ const FILES: &[(&str, &[u8])] = &[
     ("background.js", include_bytes!("../extension/background.js")),
     ("page.js", include_bytes!("../extension/page.js")),
     ("share.js", include_bytes!("../extension/share.js")),
+    ("capture-worklet.js", include_bytes!("../extension/capture-worklet.js")),
     ("README.md", include_bytes!("../extension/README.md")),
     ("icons/icon-16.png", include_bytes!("../extension/icons/icon-16.png")),
     ("icons/icon-32.png", include_bytes!("../extension/icons/icon-32.png")),

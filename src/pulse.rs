@@ -31,6 +31,9 @@ const VIRTUAL_MIC: &str = "micmixer_mic";
 const DESKTOP_LOOP_NAME: &str = "micmixer_desktop_loop";
 const MIC_LOOP_NAME: &str = "micmixer_mic_loop";
 const SHARE_SINK: &str = "micmixer_share";
+/// "Send only" apps: goes to the mix (the call) but not to your speakers/headphones.
+const SEND_ONLY_SINK: &str = "micmixer_sendonly";
+const SEND_ONLY_LOOP_NAME: &str = "micmixer_sendonly_loop";
 const HEAR_LOOP_NAME: &str = "micmixer_hear_loop";
 
 pub fn pct_of(cv: &ChannelVolumes) -> f32 {
@@ -104,6 +107,8 @@ struct VmicMods {
     desk_loop: Option<(u32, String)>,
     share_sink: Option<u32>,
     hear_loop: Option<(u32, String)>,
+    send_only_sink: Option<u32>,
+    send_only_loop: Option<u32>,
 }
 
 #[derive(Default)]
@@ -356,12 +361,13 @@ fn feed_tabs(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, inner: &Rc
             else {
                 continue;
             };
-            // ~100 ms buffer, start after 50 ms.
+            // The browser delivers ~85 ms chunks with some jitter: keep up to ~300 ms queued and
+            // start after 150 ms so playback never runs dry between chunks (dry = audible clicks).
             let bytes_per_ms = RATE / 1000 * 4;
             let attr = BufferAttr {
                 maxlength: u32::MAX,
-                tlength: bytes_per_ms * 100,
-                prebuf: bytes_per_ms * 50,
+                tlength: bytes_per_ms * 300,
+                prebuf: bytes_per_ms * 150,
                 minreq: u32::MAX,
                 fragsize: u32::MAX,
             };
@@ -783,8 +789,10 @@ impl VmicMods {
             self.mic_loop.map(|m| m.0),
             self.desk_loop.map(|m| m.0),
             self.hear_loop.map(|m| m.0),
+            self.send_only_loop,
             self.remap,
             self.share_sink,
+            self.send_only_sink,
             self.null_sink,
         ]
         .into_iter()
@@ -810,6 +818,7 @@ fn reconcile_routing(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, in
         return;
     };
     let Some((default_idx, _)) = real_default_sink(shared, inner) else { return };
+    let send_only_idx = inner.borrow().sink_names.get(SEND_ONLY_SINK).copied();
     let (active, wanted): (bool, Vec<(u32, u32)>) = {
         let s = shared.lock().unwrap();
         let active = s.vmic.enabled;
@@ -817,9 +826,12 @@ fn reconcile_routing(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, in
             .streams
             .values()
             .filter_map(|e| {
-                let target = if active && s.shared_apps.contains(&e.app_key) {
+                let send = active && s.shared_apps.contains(&e.app_key);
+                let target = if send && s.send_only_apps.contains(&e.app_key) && send_only_idx.is_some() {
+                    send_only_idx.unwrap()
+                } else if send {
                     share_idx
-                } else if e.sink == share_idx {
+                } else if e.sink == share_idx || Some(e.sink) == send_only_idx {
                     default_idx
                 } else {
                     return None;
@@ -885,9 +897,11 @@ fn reconcile_vmic(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, inner
             i.mods.mic_loop.clone(),
             i.mods.desk_loop.is_some(),
             i.mods.hear_loop.clone(),
+            i.mods.send_only_sink.is_some(),
+            i.mods.send_only_loop.is_some(),
         )
     };
-    let (has_mix, has_share, has_remap, mic_loop, has_desk, hear_loop) = mods;
+    let (has_mix, has_share, has_remap, mic_loop, has_desk, hear_loop, has_so_sink, has_so_loop) = mods;
 
     if !has_mix {
         load_module(
@@ -910,6 +924,20 @@ fn reconcile_vmic(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, inner
             "module-null-sink",
             format!("sink_name={SHARE_SINK} sink_properties='device.description=\"Tab and App Mixer Shared Apps (internal)\"'"),
             |m, i| m.share_sink = Some(i),
+        );
+        return;
+    }
+    if !has_so_sink {
+        load_module(
+            ctx,
+            inner,
+            shared,
+            flags,
+            "module-null-sink",
+            format!(
+                "sink_name={SEND_ONLY_SINK} sink_properties='device.description=\"Tab and App Mixer Send Only (internal)\"'"
+            ),
+            |m, i| m.send_only_sink = Some(i),
         );
         return;
     }
@@ -947,6 +975,12 @@ fn reconcile_vmic(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, inner
             return;
         }
         _ => {}
+    }
+    // "Send only" apps -> mix only (no loop to your speakers).
+    if !has_so_loop {
+        let args = loop_args(&format!("{SEND_ONLY_SINK}.monitor"), MIX_SINK, SEND_ONLY_LOOP_NAME);
+        load_module(ctx, inner, shared, flags, "module-loopback", args, |m, i| m.send_only_loop = Some(i));
+        return;
     }
     // Shared apps -> mix.
     if !has_desk {

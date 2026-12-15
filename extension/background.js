@@ -23,10 +23,28 @@ function browserName() {
 
 // ---- Persistent state (survives the service worker being put to sleep) ----
 // volumes: { tabId: 0..1 }  seen: { tabId: true } (played sound)  paused: { tabId: time } (paused by
-// MicMixer)  shared: { tabId: true } (audio sent to MicMixer's virtual mic)
+// MicMixer)  shared: { tabId: true } (audio sent to MicMixer's virtual mic)  sendOnly: { tabId: true }
+// (shared but muted here, so only the call hears it; we muted it, so we unmute it later)
 async function getState() {
-  const s = await chrome.storage.session.get(["volumes", "seen", "paused", "shared"]);
-  return { volumes: s.volumes || {}, seen: s.seen || {}, paused: s.paused || {}, shared: s.shared || {} };
+  const s = await chrome.storage.session.get(["volumes", "seen", "paused", "shared", "sendOnly"]);
+  return {
+    volumes: s.volumes || {},
+    seen: s.seen || {},
+    paused: s.paused || {},
+    shared: s.shared || {},
+    sendOnly: s.sendOnly || {},
+  };
+}
+
+// "Send only": mute the tab in the browser; its audio copy for the call keeps flowing.
+async function setSendOnly(st, tabId, on) {
+  if (on && !st.sendOnly[tabId]) {
+    st.sendOnly[tabId] = true;
+    await chrome.tabs.update(tabId, { muted: true }).catch(() => {});
+  } else if (!on && st.sendOnly[tabId]) {
+    delete st.sendOnly[tabId];
+    await chrome.tabs.update(tabId, { muted: false }).catch(() => {});
+  }
 }
 
 // ---- Sending a tab's audio to MicMixer's virtual mic ----
@@ -46,11 +64,17 @@ async function stopSharing(tabId) {
 
 // share.js in each shared tab/frame sends 48 kHz 16-bit stereo chunks; forward them as binary:
 // [tab id u32][frame id u32][sample rate u32][samples...], little-endian.
+const captureMode = {};
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== "micmixer-audio" || !port.sender || !port.sender.tab) return;
   const tabId = port.sender.tab.id;
   const frameId = port.sender.frameId || 0;
   port.onMessage.addListener((msg) => {
+    if (msg && msg.mode) {
+      captureMode[tabId] = msg.mode; // "worklet" or "fallback" (reported for troubleshooting)
+      scheduleSend();
+      return;
+    }
     if (!ws || ws.readyState !== WebSocket.OPEN || !msg || typeof msg.b64 !== "string") return;
     const bin = atob(msg.b64);
     const buf = new Uint8Array(12 + bin.length);
@@ -104,10 +128,16 @@ async function buildState() {
     const muted = !!(t.mutedInfo && t.mutedInfo.muted);
     const paused = !!st.paused[t.id];
     const shared = !!st.shared[t.id];
+    const sendOnly = !!st.sendOnly[t.id];
     if (!(t.audible || muted || paused || shared || vol !== 1 || st.seen[t.id])) continue;
     let site = "";
     try { site = new URL(t.url || t.pendingUrl || "").hostname.replace(/^www\./, ""); } catch (e) {}
-    out.push({ id: t.id, title: t.title || site || "Tab", site, audible: !!t.audible, muted, paused, shared, volume: vol });
+    // A send-only tab is muted by us, not by the user: report it as not muted.
+    out.push({
+      id: t.id, title: t.title || site || "Tab", site, audible: !!t.audible,
+      muted: muted && !sendOnly, paused, shared, hear: !sendOnly, volume: vol,
+      capture: shared ? captureMode[t.id] || "" : "",
+    });
   }
   if (changed) await setState(st);
   return { type: "state", browser: browserName(), version: VERSION, tabs: out };
@@ -148,17 +178,21 @@ async function handle(msg) {
   } else if (msg.type === "share") {
     const st = await getState();
     if (msg.on) {
+      const wasShared = !!st.shared[msg.tab];
       st.shared[msg.tab] = true;
+      await setSendOnly(st, msg.tab, msg.hear === false);
       await setState(st);
-      await startSharing(msg.tab);
+      if (!wasShared) await startSharing(msg.tab);
     } else {
       delete st.shared[msg.tab];
+      await setSendOnly(st, msg.tab, false);
       await setState(st);
       await stopSharing(msg.tab);
     }
   } else if (msg.type === "share-none") {
     const st = await getState();
     for (const id of Object.keys(st.shared)) await stopSharing(Number(id));
+    for (const id of Object.keys(st.sendOnly)) await setSendOnly(st, Number(id), false);
     st.shared = {};
     await setState(st);
   } else if (msg.type === "reload") {
@@ -234,6 +268,7 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
   delete st.seen[tabId];
   delete st.paused[tabId];
   delete st.shared[tabId];
+  delete st.sendOnly[tabId];
   await setState(st);
   scheduleSend();
 });

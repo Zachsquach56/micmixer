@@ -35,6 +35,9 @@ pub struct TabEntry {
     /// Ticked: this tab's audio is sent into the virtual mic.
     #[serde(default)]
     pub shared: bool,
+    /// False for "send only": muted in the browser so only the call hears it.
+    #[serde(default = "yes")]
+    pub hear: bool,
     /// 0..1 from the extension; stored here as a percentage.
     #[serde(default = "one")]
     pub volume: f32,
@@ -42,6 +45,10 @@ pub struct TabEntry {
 
 fn one() -> f32 {
     1.0
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, Default)]
@@ -134,9 +141,14 @@ impl Bridge {
     }
 
     /// Tick/untick a tab for the virtual mic.
-    pub fn set_tab_shared(&self, conn: u32, tab: i64, on: bool) {
-        self.tab_mut(conn, tab, |t| t.shared = on);
-        self.send(conn, format!(r#"{{"type":"share","tab":{tab},"on":{on}}}"#));
+    /// `hear` = false: "send only" (muted in the browser, still sent to the call).
+    pub fn set_tab_shared(&self, conn: u32, tab: i64, on: bool, hear: bool) {
+        let hear = hear || !on;
+        self.tab_mut(conn, tab, |t| {
+            t.shared = on;
+            t.hear = hear;
+        });
+        self.send(conn, format!(r#"{{"type":"share","tab":{tab},"on":{on},"hear":{hear}}}"#));
     }
 
     /// Stop sending every tab (e.g. the virtual mic was turned off).
@@ -146,6 +158,7 @@ impl Bridge {
             for c in b.values_mut() {
                 for t in &mut c.tabs {
                     t.shared = false;
+                    t.hear = true;
                 }
             }
             b.keys().copied().collect()

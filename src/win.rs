@@ -227,6 +227,8 @@ pub fn run(shared: Arc<Mutex<Shared>>, rx: Receiver<Cmd>, repaint: impl Fn() + C
     // Volume/mute/state are read 4x a second (or right after a command); peaks every tick.
     let mut last_slow = Instant::now() - Duration::from_secs(1);
     let mut mic_cache: (f32, bool) = (100.0, false);
+    // Sessions we muted for "send only" (the copy for the call keeps going); we unmute only these.
+    let mut send_only_muted: HashSet<u32> = HashSet::new();
 
     loop {
         // ---- Commands ----
@@ -234,6 +236,10 @@ pub fn run(shared: Arc<Mutex<Shared>>, rx: Receiver<Cmd>, repaint: impl Fn() + C
             match rx.try_recv() {
                 Ok(Cmd::Shutdown) | Err(TryRecvError::Disconnected) => {
                     mixer.stop();
+                    // Give "send only" apps their sound back.
+                    for s in sessions.values().filter(|s| send_only_muted.contains(&s.id)) {
+                        let _ = unsafe { s.vol.SetMute(false, std::ptr::null()) };
+                    }
                     return;
                 }
                 Ok(cmd) => unsafe {
@@ -390,10 +396,29 @@ pub fn run(shared: Arc<Mutex<Shared>>, rx: Receiver<Cmd>, repaint: impl Fn() + C
         }
 
         // ---- Poll: meters 25x a second while the window is visible; volume/mute/state 4x ----
-        let (vmic_on, shared_apps, hidden) = {
+        let (vmic_on, shared_apps, send_only_apps, hidden) = {
             let s = shared.lock().unwrap();
-            (s.vmic.enabled, s.shared_apps.clone(), s.ui_hidden())
+            (s.vmic.enabled, s.shared_apps.clone(), s.send_only_apps.clone(), s.ui_hidden())
         };
+        // "Send only": mute the app in Windows; its per-process copy for the call keeps going
+        // (if a Windows version mutes that copy too, the UI's Windows note explains the fix).
+        let cable_ok = cable_input.is_some();
+        for s in sessions.values_mut() {
+            let key = names.get(&s.pid).map(|n| n.0.to_lowercase()).unwrap_or_default();
+            let want = vmic_on && cable_ok && s.pid != 0 && shared_apps.contains(&key) && send_only_apps.contains(&key);
+            let have = send_only_muted.contains(&s.id);
+            if want != have {
+                let _ = unsafe { s.vol.SetMute(want, std::ptr::null()) };
+                if want {
+                    send_only_muted.insert(s.id);
+                } else {
+                    send_only_muted.remove(&s.id);
+                }
+                s.state.1 = want;
+            }
+        }
+        let live_ids: HashSet<u32> = sessions.values().map(|s| s.id).collect();
+        send_only_muted.retain(|id| live_ids.contains(id));
         let slow = last_slow.elapsed() >= Duration::from_millis(250);
         if slow {
             last_slow = Instant::now();

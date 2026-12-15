@@ -88,7 +88,7 @@ Notes:
 - Each tab has its own "send to call" checkbox (with the virtual mic on): tick one tab or ten, and only those go
   into the call, so a Discord call in another tab doesn't echo. Ticking the browser itself sends all its tabs.
   Copy-protected audio (Spotify's web player, Netflix) and sound a page generates itself can't be sent per tab;
-  tick the whole browser for those. Shared tabs reach the call about a tenth of a second late.
+  tick the whole browser for those. Shared tabs reach the call about two tenths of a second late.
 - Firefox isn't supported.
 
 ## Automatic updates
@@ -112,7 +112,23 @@ updates, so they'd update themselves straight back).
    Unticked apps, and any new app that starts making sound, play **only to you**. Ticked apps and tabs are listed
    first in each section, alphabetically.
 
-You still hear ticked apps normally. Ticks are remembered by app name.
+Each row has two checkboxes, **Hear** and **Send** (labelled above the list; hover them for help):
+
+| Hear | Send | Result |
+|---|---|---|
+| ✓ | – | You hear it; the call doesn't (default) |
+| ✓ | ✓ | You and the call hear it |
+| – | ✓ | **Send only**: the call hears it, you don't |
+
+Hear can only be unticked while Send is on (an app you neither hear nor send is just muted). This works for apps and
+for browser tabs. Choices are remembered by app name.
+
+**Windows note on Send only (apps):** Windows has no private audio channel, so Send only mutes the app in Windows while
+Tab and App Mixer keeps copying its sound into the call. On some Windows versions muting an app also silences that copy.
+If people on your call can't hear a Send only app, tick Hear again, or set that app's **Output device** to
+**"CABLE Input (VB-Audio Virtual Cable)"** in Windows Settings → System → Sound → Volume mixer (and untick Send for it in
+Tab and App Mixer so it isn't sent twice). Browser tabs aren't affected. The app shows this as **"(i) Windows note"**
+above the list.
 When Tab and App Mixer closes, the virtual mic is removed and every app goes back to your normal output.
 The call app then falls back to your real mic.
 

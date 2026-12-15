@@ -13,6 +13,8 @@ After installing, Tab and App Mixer **updates itself**: it checks this page when
 - Per-app volume, mute and live level meters. Apps making sound are listed on top, quiet apps below, both alphabetical.
 - Per-tab volume, pause/play and mute for Brave / Chrome / Edge (with the extension), nested under the browser.
 - Send individual browser tabs into calls: tick one tab or ten; ticked apps and tabs are listed first.
+- Hear / Send per app and tab: your headset, the call, or both ("Send only" = the call hears it, you don't).
+  On Windows, Send only for apps may not work on every Windows version; hover "Windows note" in the app for the fix.
 - Pause/play for desktop media apps that support the system media controls (Spotify, VLC, most players).
 - Microphone picker, level and mute.
 - Confirmation popup at every 10% step above 100%.

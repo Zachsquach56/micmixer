@@ -86,6 +86,8 @@ pub struct Shared {
     pub preferred_mic: Option<String>,
     /// App keys whose audio goes into the virtual mic.
     pub shared_apps: HashSet<String>,
+    /// Of those, the ones you don't hear yourself ("send only").
+    pub send_only_apps: HashSet<String>,
     /// Mic actually being controlled.
     pub mic_name: String,
     pub mic_peak: f32,

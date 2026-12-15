@@ -63,6 +63,9 @@ struct Settings {
     /// The user rolled back to a specific version: don't install updates until they resume.
     #[serde(default)]
     updates_paused: bool,
+    /// Sent to the call but not heard yourself ("send only"); a subset of `shared_apps`.
+    #[serde(default)]
+    send_only_apps: Vec<String>,
 }
 
 #[cfg(windows)]
@@ -197,6 +200,7 @@ impl MixerApp {
             s.vmic.enabled = settings.virtual_mic;
             s.preferred_mic = settings.preferred_mic.clone();
             s.shared_apps = settings.shared_apps.iter().cloned().collect();
+            s.send_only_apps = settings.send_only_apps.iter().cloned().collect();
         }
         let (tx, rx) = mpsc::channel();
         let sh = shared.clone();
@@ -445,6 +449,25 @@ impl MixerApp {
 }
 
 impl MixerApp {
+    /// Hear unticked (with Send on): the call hears this app, you don't.
+    fn set_send_only(&mut self, key: &str, on: bool) {
+        self.settings.send_only_apps.retain(|k| k != key);
+        if on {
+            self.settings.send_only_apps.push(key.to_string());
+            self.settings.send_only_apps.sort();
+        }
+        save_settings(&self.settings);
+        {
+            let mut s = self.shared.lock().unwrap();
+            if on {
+                s.send_only_apps.insert(key.to_string());
+            } else {
+                s.send_only_apps.remove(key);
+            }
+        }
+        self.send(Cmd::Reconcile);
+    }
+
     /// After an update, extensions loaded from MicMixer's folder are told to reload (once per
     /// browser per run) so they pick up the new files.
     fn reload_outdated_extensions(&mut self) {
@@ -590,6 +613,53 @@ impl MixerApp {
 }
 
 const MEDIA_BTN_W: f32 = 30.0;
+/// Width of the Hear / Send checkbox columns (also used by their header).
+const COL_W: f32 = 30.0;
+
+const HEAR_TIP: &str = "Hear: play it on your speakers/headset.\n\
+    With Send on, untick Hear to make it \"Send only\": the people on your call hear it, you don't.";
+const SEND_TIP: &str = "Send: put it into the virtual mic, so the people on your call hear it.";
+#[cfg(windows)]
+const WINDOWS_NOTE: &str = "Windows note about \"Send only\" (Hear unticked):\n\n\
+    Windows has no private audio channel, so Send only works by muting the app in Windows while \
+    Tab and App Mixer keeps copying its sound into your call. On some Windows versions muting an app \
+    also silences that copy, so the call hears nothing.\n\n\
+    If people on your call can't hear a Send only app:\n\
+    1. Easiest: tick Hear again (you hear it too), or\n\
+    2. Open Windows Settings > System > Sound > Volume mixer, find the app and set its Output device \
+    to \"CABLE Input (VB-Audio Virtual Cable)\". It then plays only into calls. In Tab and App Mixer, \
+    untick Send for that app so it isn't sent twice. Set the output back to Default to undo.\n\n\
+    Browser tabs aren't affected: their Send only works the same on every system.";
+
+/// A checkbox centered in a fixed-width column, so rows and the header line up.
+fn col_checkbox(ui: &mut egui::Ui, enabled: bool, on: &mut bool) -> egui::Response {
+    ui.allocate_ui_with_layout(
+        egui::vec2(COL_W, 20.0),
+        egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+        |ui| ui.add_enabled(enabled, egui::Checkbox::without_text(on)),
+    )
+    .inner
+}
+
+/// The labels above the Hear / Send columns, with explanations on hover.
+fn route_header(ui: &mut egui::Ui) {
+    ui.horizontal(|ui| {
+        let col = |ui: &mut egui::Ui, text: &str, tip: &str| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(COL_W, 14.0),
+                egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                |ui| ui.add(egui::Label::new(RichText::new(text).small().weak()).sense(egui::Sense::hover())),
+            )
+            .inner
+            .on_hover_text(tip);
+        };
+        col(ui, "Hear", HEAR_TIP);
+        col(ui, "Send", SEND_TIP);
+        #[cfg(windows)]
+        ui.add(egui::Label::new(RichText::new("(i) Windows note").small().color(Color32::from_rgb(240, 180, 60))).sense(egui::Sense::hover()))
+            .on_hover_text(WINDOWS_NOTE);
+    });
+}
 
 /// Play/pause toggle with hand-drawn icons. `playing` shows the pause icon.
 fn play_pause_button(ui: &mut egui::Ui, playing: bool, enabled: bool) -> bool {
@@ -858,6 +928,7 @@ impl MixerApp {
                     bullet(ui, "Virtual mic: send your mic plus only the apps you tick into Discord, Zoom, OBS… (\"Tab and App Mixer Virtual Mic\").");
                 }
                 bullet(ui, "With the extension, tick individual browser tabs to send just those tabs into a call. Ticked apps and tabs are listed first.");
+                bullet(ui, "Choose where each app or tab plays: Hear (your headset), Send (the call), or both. Untick Hear on a sent app to make it \"Send only\": the call hears it, you don't.");
                 bullet(ui, "Start when you log in (minimized) and update itself automatically, or go back to an earlier version (Other versions above).");
             });
             ui.add_space(8.0);
@@ -872,6 +943,7 @@ impl MixerApp {
                 bullet(ui, "Deafen you in Discord: Discord has no way for other programs to do that. Muting Discord's row silences it for you.");
                 bullet(ui, "Pause apps that don't support the system media controls.");
                 if cfg!(windows) {
+                    bullet(ui, "Guarantee \"Send only\" for apps: on some Windows versions muting an app also silences what's sent. Hover \"Windows note\" above the app list for the workaround.");
                     bullet(ui, "Boost what you hear above 100%: Windows doesn't allow it.");
                     bullet(ui, "Create a virtual mic by itself: Windows needs the VB-CABLE driver for that.");
                 }
@@ -965,7 +1037,7 @@ fn meter(ui: &mut egui::Ui, level: f32, width: f32, dim: bool) {
 }
 
 /// Mute toggle with a hand-drawn speaker icon (no emoji font needed).
-fn mute_button(ui: &mut egui::Ui, muted: bool) -> bool {
+fn mute_button(ui: &mut egui::Ui, muted: bool) -> egui::Response {
     let fill = if muted { Color32::from_rgb(150, 45, 45) } else { ui.visuals().widgets.inactive.weak_bg_fill };
     let resp = ui
         .add(egui::Button::new("").min_size(egui::vec2(34.0, 22.0)).fill(fill))
@@ -1003,7 +1075,7 @@ fn mute_button(ui: &mut egui::Ui, muted: bool) -> bool {
             p.add(egui::Shape::line(pts, stroke));
         }
     }
-    resp.clicked()
+    resp
 }
 
 /// Fixed-width, left-aligned, truncating label.
@@ -1290,7 +1362,7 @@ impl eframe::App for MixerApp {
                         let r = self.volume_slider(ui, &Target::Mic, mic.volume, slider_w);
                         self.handle_slider(Target::Mic, "your microphone", mic.volume, r);
                         pct_label(ui, mic.volume);
-                        if mute_button(ui, mic.muted) {
+                        if mute_button(ui, mic.muted).clicked() {
                             let m = !mic.muted;
                             if let Some(x) = self.shared.lock().unwrap().sources.iter_mut().find(|x| x.name == mic.name) {
                                 x.muted = m;
@@ -1384,6 +1456,7 @@ impl eframe::App for MixerApp {
             // ---- Apps ----
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 let vmic_on = vmic.enabled;
+                route_header(ui);
                 let section = |ui: &mut egui::Ui, app: &mut MixerApp, title: &str, keys: &[String], dim: bool| {
                     ui.label(RichText::new(format!("{title} ({})", keys.len())).strong().size(14.0));
                     if keys.is_empty() {
@@ -1412,23 +1485,37 @@ impl eframe::App for MixerApp {
                             if dim {
                                 txt = txt.color(ui.visuals().weak_text_color());
                             }
-                            let mut on = app.settings.shared_apps.contains(key);
-                            let cb = ui
-                                .add_enabled(vmic_on, egui::Checkbox::without_text(&mut on))
-                                .on_hover_text("Send this app's sound into the call (virtual mic)")
+                            // Hear / Send: headset only (default), both, or send only.
+                            let send = app.settings.shared_apps.contains(key);
+                            let send_only = send && app.settings.send_only_apps.contains(key);
+                            let mut hear = !send_only;
+                            let h = col_checkbox(ui, vmic_on && send, &mut hear)
+                                .on_hover_text(HEAR_TIP)
+                                .on_disabled_hover_text(if vmic_on {
+                                    "You always hear apps that aren't sent to the call. Tick Send first to make this one Send only."
+                                } else {
+                                    "Turn on the virtual mic above to choose where this app plays"
+                                });
+                            if h.changed() {
+                                app.set_send_only(key, !hear);
+                            }
+                            let mut on = send;
+                            let cb = col_checkbox(ui, vmic_on, &mut on)
+                                .on_hover_text(SEND_TIP)
                                 .on_disabled_hover_text("Turn on the virtual mic above to send apps into a call");
                             if cb.changed() {
                                 if on {
                                     // The whole browser now goes to the call; don't send its tabs twice.
                                     if let Some(tabs) = tabs_by_row.get(key) {
                                         for (conn, t) in tabs.iter().filter(|(_, t)| t.shared) {
-                                            app.bridge.set_tab_shared(*conn, t.id, false);
+                                            app.bridge.set_tab_shared(*conn, t.id, false, true);
                                         }
                                     }
                                     app.settings.shared_apps.push(key.clone());
                                     app.settings.shared_apps.sort();
                                 } else {
                                     app.settings.shared_apps.retain(|k| k != key);
+                                    app.settings.send_only_apps.retain(|k| k != key);
                                 }
                                 save_settings(&app.settings);
                                 {
@@ -1437,11 +1524,13 @@ impl eframe::App for MixerApp {
                                         s.shared_apps.insert(key.clone());
                                     } else {
                                         s.shared_apps.remove(key);
+                                        s.send_only_apps.remove(key);
                                     }
                                 }
                                 app.send(Cmd::Reconcile);
                             }
-                            let lbl = name_label(ui, (name_w - cb.rect.width() - ui.spacing().item_spacing.x).max(40.0), txt);
+                            let used = h.rect.width() + cb.rect.width() + 2.0 * ui.spacing().item_spacing.x;
+                            let lbl = name_label(ui, (name_w - used).max(40.0), txt);
                             lbl.on_hover_text(if closed {
                                 format!("{name}: no audio stream open right now. Changes apply when it plays again.")
                             } else if count > 1 {
@@ -1471,7 +1560,13 @@ impl eframe::App for MixerApp {
                                     ui.add_space(MEDIA_BTN_W + ui.spacing().item_spacing.x);
                                 }
                             }
-                            if mute_button(ui, muted) {
+                            // Windows "send only" works by muting the app there; the button would undo it.
+                            let lock_mute = cfg!(windows) && send_only && vmic_on;
+                            let mute_resp = ui
+                                .add_enabled_ui(!lock_mute, |ui| mute_button(ui, muted))
+                                .inner
+                                .on_disabled_hover_text("Send only: muted for you, still sent to the call. Untick Send to stop sending it.");
+                            if mute_resp.clicked() {
                                 let m = !muted;
                                 let idx: Vec<u32> = list.map(|l| l.iter().map(|e| e.index).collect()).unwrap_or_default();
                                 {
@@ -1494,24 +1589,40 @@ impl eframe::App for MixerApp {
                             for (conn, t) in tabs {
                                 let playing = active_tabs.contains(&(*conn, t.id));
                                 ui.horizontal(|ui| {
-                                    let indent = 12.0;
-                                    ui.add_space(indent);
-                                    // Per-tab "send to call". Ticking the whole browser already sends
-                                    // every tab, so the tab boxes show ticked and are locked then.
+                                    // Per-tab Hear / Send. Ticking the whole browser already sends every
+                                    // tab, so the tab boxes show the browser's choice and are locked then.
                                     let browser_ticked = app.settings.shared_apps.contains(key);
+                                    let browser_send_only = browser_ticked && app.settings.send_only_apps.contains(key);
+                                    let mut hear = if browser_ticked { !browser_send_only } else { !t.shared || t.hear };
+                                    let h = col_checkbox(ui, vmic_on && !browser_ticked && t.shared, &mut hear)
+                                        .on_hover_text(HEAR_TIP)
+                                        .on_disabled_hover_text(if browser_ticked {
+                                            "The whole browser is being sent; change it on the browser's row"
+                                        } else if vmic_on {
+                                            "You always hear tabs that aren't sent to the call. Tick Send first to make this one Send only."
+                                        } else {
+                                            "Turn on the virtual mic above to choose where this tab plays"
+                                        });
+                                    if h.changed() {
+                                        app.bridge.set_tab_shared(*conn, t.id, true, hear);
+                                    }
                                     let mut on = t.shared || browser_ticked;
-                                    let cb = ui
-                                        .add_enabled(vmic_on && !browser_ticked, egui::Checkbox::without_text(&mut on))
-                                        .on_hover_text("Send this tab's sound into the call (virtual mic)")
+                                    let cb = col_checkbox(ui, vmic_on && !browser_ticked, &mut on)
+                                        .on_hover_text(SEND_TIP)
                                         .on_disabled_hover_text(if browser_ticked {
                                             "The whole browser is being sent; untick it to choose tabs"
                                         } else {
                                             "Turn on the virtual mic above to send tabs into a call"
                                         });
                                     if cb.changed() {
-                                        app.bridge.set_tab_shared(*conn, t.id, on);
+                                        app.bridge.set_tab_shared(*conn, t.id, on, true);
                                     }
-                                    let indent = indent + cb.rect.width() + ui.spacing().item_spacing.x;
+                                    let indent = 8.0;
+                                    ui.add_space(indent);
+                                    let indent = indent
+                                        + h.rect.width()
+                                        + cb.rect.width()
+                                        + 3.0 * ui.spacing().item_spacing.x;
                                     let label = if t.site.is_empty() || t.title.contains(&t.site) {
                                         t.title.clone()
                                     } else {
@@ -1532,9 +1643,16 @@ impl eframe::App for MixerApp {
                                     if play_pause_button(ui, !t.paused, t.paused || t.audible) {
                                         app.bridge.set_tab_paused(*conn, t.id, !t.paused);
                                     }
-                                    if mute_button(ui, t.muted) {
-                                        app.bridge.set_tab_mute(*conn, t.id, !t.muted);
-                                    }
+                                    // A "send only" tab is muted here on purpose; untick Send to stop it.
+                                    let send_only_tab = t.shared && !t.hear;
+                                    ui.add_enabled_ui(!send_only_tab, |ui| {
+                                        if mute_button(ui, t.muted)
+                                            .on_disabled_hover_text("Send only: muted for you, still sent to the call. Untick Send to stop sending it.")
+                                            .clicked()
+                                        {
+                                            app.bridge.set_tab_mute(*conn, t.id, !t.muted);
+                                        }
+                                    });
                                 });
                             }
                         }
