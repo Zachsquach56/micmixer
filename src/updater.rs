@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-/// Public repository the downloads and updates come from (development happens privately).
+/// Public repository where development happens and the downloads and updates come from.
 pub const REPO: &str = "Zachsquach56/micmixer";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
