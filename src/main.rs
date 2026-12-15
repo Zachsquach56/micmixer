@@ -990,6 +990,25 @@ impl MixerApp {
     }
 }
 
+/// Share of the app rows' slider width that tab rows use (the rest goes to the tab title).
+const TAB_SLIDER_SHARE: f32 = 0.55;
+/// Width of the "playing" badge on tab rows (app rows use the wider level meter).
+const TAB_BADGE_W: f32 = 46.0;
+
+/// A tab's display label: its title, plus " — site" only when the title doesn't already name the
+/// site (e.g. "… - YouTube" on youtube.com needs no suffix).
+fn tab_label(title: &str, site: &str) -> String {
+    let base = site.split('.').rev().nth(1).unwrap_or(site).to_lowercase();
+    let t = title.to_lowercase();
+    if site.is_empty() || t.contains(&site.to_lowercase()) || (base.len() >= 3 && t.contains(&base)) {
+        title.to_string()
+    } else if title.is_empty() {
+        site.to_string()
+    } else {
+        format!("{title} — {site}")
+    }
+}
+
 /// Tabs don't report sound levels, only whether they're playing; show that instead of a meter.
 fn tab_indicator(ui: &mut egui::Ui, width: f32, playing: bool) {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 10.0), egui::Sense::hover());
@@ -1623,20 +1642,24 @@ impl eframe::App for MixerApp {
                                         + h.rect.width()
                                         + cb.rect.width()
                                         + 3.0 * ui.spacing().item_spacing.x;
-                                    let label = if t.site.is_empty() || t.title.contains(&t.site) {
-                                        t.title.clone()
-                                    } else {
-                                        format!("{} — {}", t.title, t.site)
-                                    };
+                                    let label = tab_label(&t.title, &t.site);
                                     let mut txt = RichText::new(label.clone()).size(12.5);
                                     if !playing {
                                         txt = txt.color(ui.visuals().weak_text_color());
                                     }
-                                    name_label(ui, (name_w - indent - ui.spacing().item_spacing.x).max(40.0), txt)
-                                        .on_hover_text(format!("{label}\nTab in {}", app.rows[key].name));
-                                    tab_indicator(ui, meter_w, t.audible && !t.muted);
+                                    // Tab rows give the title more room: a shorter volume slider and a
+                                    // narrower "playing" badge. The row's total width is unchanged, so the
+                                    // %, pause and mute buttons still line up with the app rows.
+                                    let tab_slider_w = (row_slider_w * TAB_SLIDER_SHARE).max(60.0);
+                                    let extra = (row_slider_w - tab_slider_w) + (meter_w - TAB_BADGE_W);
+                                    // (+ one spacing: makes the row exactly as wide as an app row.)
+                                    let title_w = (name_w - indent + ui.spacing().item_spacing.x + extra).max(40.0);
+                                    let site = if t.site.is_empty() { String::new() } else { format!("\n{}", t.site) };
+                                    name_label(ui, title_w, txt)
+                                        .on_hover_text(format!("{}{site}\nTab in {}", t.title, app.rows[key].name));
+                                    tab_indicator(ui, TAB_BADGE_W, t.audible && !t.muted);
                                     let tg = Target::Tab(*conn, t.id);
-                                    let r = app.volume_slider(ui, &tg, t.volume, row_slider_w);
+                                    let r = app.volume_slider(ui, &tg, t.volume, tab_slider_w);
                                     app.handle_slider(tg, &label, t.volume, r);
                                     pct_label(ui, t.volume);
                                     // Paused tabs show "play"; anything else shows "pause".
@@ -1784,4 +1807,24 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native("MicMixer", options, Box::new(|cc| Ok(Box::new(MixerApp::new(cc)))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tab_label;
+
+    #[test]
+    fn tab_label_drops_site_already_in_title() {
+        assert_eq!(tab_label("lofi hip hop radio - YouTube", "youtube.com"), "lofi hip hop radio - YouTube");
+        assert_eq!(tab_label("Top hits - YouTube Music", "music.youtube.com"), "Top hits - YouTube Music");
+        assert_eq!(tab_label("#general | Server - Discord", "discord.com"), "#general | Server - Discord");
+    }
+
+    #[test]
+    fn tab_label_keeps_site_when_title_doesnt_say_it() {
+        assert_eq!(tab_label("Cat video", "x.com"), "Cat video — x.com");
+        assert_eq!(tab_label("Now Playing", "pandora.com"), "Now Playing — pandora.com");
+        assert_eq!(tab_label("", "example.com"), "example.com");
+        assert_eq!(tab_label("Local page", ""), "Local page");
+    }
 }
