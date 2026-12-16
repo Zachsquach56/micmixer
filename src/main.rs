@@ -619,6 +619,17 @@ const COL_W: f32 = 30.0;
 const HEAR_TIP: &str = "Hear: play it on your speakers/headset.\n\
     With Send on, untick Hear to make it \"Send only\": the people on your call hear it, you don't.";
 const SEND_TIP: &str = "Send: put it into the virtual mic, so the people on your call hear it.";
+const BROWSER_SEND_TIP: &str = "Send the WHOLE browser: every tab goes into the call, including tabs you open later \
+    (a new page that starts playing would be heard on the call right away).\n\n\
+    Safer: leave this off and tick Send on individual tabs (needs the browser extension, see \"Browser tab control\").";
+
+/// Lower-case app key or program name of a web browser.
+fn is_browser(name: &str) -> bool {
+    let n = name.to_lowercase();
+    ["brave", "chrome", "chromium", "edge", "msedge", "firefox", "opera", "vivaldi", "librewolf", "waterfox", "floorp"]
+        .iter()
+        .any(|b| n.contains(b))
+}
 #[cfg(windows)]
 const WINDOWS_NOTE: &str = "Windows note about \"Send only\" (Hear unticked):\n\n\
     Windows has no private audio channel, so Send only works by muting the app in Windows while \
@@ -1487,6 +1498,10 @@ impl eframe::App for MixerApp {
                             let r = &app.rows[key];
                             (r.name.clone(), r.meter)
                         };
+                        // Browsers: whole-browser Send also sends tabs opened later, so warn about it.
+                        let browser = tabs_by_row.contains_key(key)
+                            || is_browser(key)
+                            || list.is_some_and(|l| l.iter().any(|e| is_browser(&e.binary)));
                         let (vol, muted, closed) = match list {
                             Some(l) => (
                                 l.iter().map(|e| e.volume).fold(0.0, f32::max),
@@ -1520,7 +1535,7 @@ impl eframe::App for MixerApp {
                             }
                             let mut on = send;
                             let cb = col_checkbox(ui, vmic_on, &mut on)
-                                .on_hover_text(SEND_TIP)
+                                .on_hover_text(if browser { BROWSER_SEND_TIP } else { SEND_TIP })
                                 .on_disabled_hover_text("Turn on the virtual mic above to send apps into a call");
                             if cb.changed() {
                                 if on {
@@ -1604,6 +1619,16 @@ impl eframe::App for MixerApp {
                                 }
                             }
                         });
+                        if browser && vmic_on && app.settings.shared_apps.contains(key) {
+                            ui.horizontal(|ui| {
+                                ui.add_space(2.0 * COL_W + 2.0 * ui.spacing().item_spacing.x);
+                                ui.colored_label(
+                                    Color32::from_rgb(240, 160, 60),
+                                    RichText::new("Sending every tab in this browser, including new ones you open.").small(),
+                                )
+                                .on_hover_text(BROWSER_SEND_TIP);
+                            });
+                        }
                         if let Some(tabs) = tabs_by_row.get(key) {
                             for (conn, t) in tabs {
                                 let playing = active_tabs.contains(&(*conn, t.id));
