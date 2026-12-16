@@ -56,7 +56,9 @@ The app was renamed MicMixer → "Tab and App Mixer" in 0.7.0 **for display name
 ## Crash reports
 - `src/crashlog.rs`: activity log (`log.txt`/`log-previous.txt` next to settings), panic hook, Windows unhandled-
   exception filter, `running.json` marker + heartbeat. Abnormal end < 2 min after start = safe start (virtual mic off).
-- Reports are pre-filled GitHub issues (label `crash`) the user submits; no tokens in the app. When debugging a
+- Reports are pre-filled GitHub issues (label `crash`) the user submits; no tokens in the app. The URL is kept
+  under ~2000 chars (ShellExecute/browser limits); the full report goes to the clipboard and `crash-report.txt`.
+  On Windows open URLs/folders with ShellExecuteW, never `explorer.exe <url>` (long URLs open Documents instead). When debugging a
   crash, read the issue's log lines: the last "win mixer:"/"tab audio:" lines show the step it died in. Add `clog!`
   lines around new risky code (especially `unsafe` Windows calls).
 

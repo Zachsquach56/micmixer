@@ -210,6 +210,13 @@ pub fn report_text(prev: Option<&PrevRun>) -> String {
     s
 }
 
+/// Saves the full report next to the logs (crash-report.txt) so it can be attached by hand.
+pub fn save_report(text: &str) {
+    if let Some(d) = dir() {
+        let _ = std::fs::write(d.join("crash-report.txt"), text);
+    }
+}
+
 fn encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 3);
     for b in s.bytes() {
@@ -224,8 +231,14 @@ fn encode(s: &str) -> String {
 /// A "new issue" page on the public repo, pre-filled. Long logs are trimmed to fit in a URL
 /// (the full log can be attached from the log folder).
 pub fn report_url(title: &str, body: &str) -> String {
-    let mut body = body.to_string();
-    while encode(&body).len() > 6500 && body.len() > 200 {
+    // Keep the whole URL under ~2000 characters: Windows' ShellExecute and some browsers cut
+    // or refuse longer ones. The full report is also on the clipboard and in crash-report.txt.
+    let note = "> The log below is shortened. The full report is on your clipboard: click in this box, \
+                press Ctrl+A then Ctrl+V to put it in. (It is also saved as crash-report.txt in the \
+                log folder.)\n\n";
+    let mut body = format!("{note}{body}");
+    let budget = 1900usize.saturating_sub(encode(title).len());
+    while encode(&body).len() > budget && body.len() > 200 {
         // Drop the oldest log lines first.
         if let Some(start) = body.find("```\n") {
             let after = start + 4;
@@ -305,7 +318,7 @@ mod tests {
         let body = format!("**Version:** 1\n\n**Last log lines:**\n```\n{long_log}```\n");
         let url = report_url("Crash report: 0.8.2 on Windows 11", &body);
         assert!(url.starts_with("https://github.com/Zachsquach56/micmixer/issues/new?labels=crash&title=Crash%20report"));
-        assert!(url.len() < 7500, "url too long: {}", url.len());
+        assert!(url.len() < 2100, "url too long: {}", url.len());
         assert!(!url.contains(' ') && !url.contains('\n'));
         // The newest lines are kept, the oldest dropped.
         assert!(url.contains("line%201999"));

@@ -150,8 +150,9 @@ Tab and App Mixer keeps a short activity log next to its settings (`log.txt`; th
 - If it closes unexpectedly right after starting, the next start is a **safe start**: the virtual mic is turned off
   (it says so at the top), so it can't get stuck crashing.
 - **Send crash report** (shown after a crash) and **About → Report a problem** open a pre-filled issue on this
-  repository with your version, system and the last log lines. Your user name and home folder are removed, and you
-  review everything before clicking Submit.
+  repository with your version, system and the last log lines (shortened to fit in a link). The full report is copied
+  to your clipboard and saved as `crash-report.txt` in the log folder, so you can paste or attach it. Your user name
+  and home folder are removed, and you review everything (signed in to GitHub) before clicking Create.
 - Still stuck? Rename `settings.json` in that folder and start again; it starts with everything off.
 
 ## Notes

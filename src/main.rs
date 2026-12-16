@@ -790,13 +790,14 @@ impl MixerApp {
             ui.label(
                 "You can send a report so it can be fixed. It opens a pre-filled issue on the project's \
                  GitHub page with your version, Windows/Linux version and the last lines of the activity log \
-                 (your user name and home folder are removed). You review it there and click Submit.",
+                 (your user name and home folder are removed). The full report is also copied to your clipboard. \
+                 You need to be signed in to GitHub; review it there and click Create.",
             );
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if ui.button(RichText::new("Send crash report").strong()).clicked() {
                     let title = format!("Crash report: {} on {}", prev.version, crashlog::os_description());
-                    open_url(&crashlog::report_url(&title, &crashlog::report_text(Some(&prev))));
+                    send_report(ui.ctx(), &title, &crashlog::report_text(Some(&prev)));
                     close = true;
                 }
                 if ui.button(if copied { "Copied" } else { "Copy details" }).clicked() {
@@ -1073,7 +1074,7 @@ impl MixerApp {
                 ui.horizontal(|ui| {
                     if ui.button("Report a problem").clicked() {
                         let title = format!("Problem report: {} on {}", updater::VERSION, crashlog::os_description());
-                        open_url(&crashlog::report_url(&title, &crashlog::report_text(None)));
+                        send_report(ui.ctx(), &title, &crashlog::report_text(None));
                     }
                     if let Some(d) = crashlog::dir() {
                         if ui.button("Open log folder").clicked() {
@@ -1957,9 +1958,27 @@ impl eframe::App for MixerApp {
     }
 }
 
+/// Copies the full report to the clipboard, saves it as crash-report.txt in the log folder and
+/// opens a pre-filled GitHub issue (short enough for any browser) where it can be pasted.
+fn send_report(ctx: &egui::Context, title: &str, text: &str) {
+    ctx.copy_text(text.to_string());
+    crashlog::save_report(text);
+    open_url(&crashlog::report_url(title, text));
+}
+
 fn open_url(url: &str) {
+    // ShellExecute hands URLs to the default browser and folders to Explorer. (Passing a long
+    // URL to explorer.exe makes it silently open the Documents folder instead.)
     #[cfg(windows)]
-    let _ = std::process::Command::new("explorer").arg(url).spawn();
+    unsafe {
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        use windows::core::{HSTRING, w};
+        let r = ShellExecuteW(None, w!("open"), &HSTRING::from(url), None, None, SW_SHOWNORMAL);
+        if (r.0 as isize) <= 32 {
+            clog!("open_url failed ({}) for {}", r.0 as isize, url.chars().take(80).collect::<String>());
+        }
+    }
     #[cfg(not(windows))]
     let _ = std::process::Command::new("xdg-open").arg(url).spawn();
 }
