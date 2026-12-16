@@ -95,8 +95,7 @@ Notes:
 ## Automatic updates
 
 Tab and App Mixer checks this repository's Releases page when it starts (and every few hours). If there's a newer version,
-it downloads it, replaces itself and shows **Restart now** at the bottom of the window. The only network request is
-an anonymous check to api.github.com. Updates work for the AppImage and the Windows .exe.
+it downloads it, replaces itself and shows **Restart now** at the bottom of the window. Update checks use api.github.com; crash reports use a separate Cloudflare relay only when you approve submission. Updates work for the AppImage and the Windows .exe.
 
 **Going back to an earlier version:** About → **Other versions** → **Install** next to the version you want, then
 **Restart now**. Installing an older version pauses automatic updates so you stay on it; **Resume automatic
@@ -150,10 +149,7 @@ Tab and App Mixer keeps a short activity log next to its settings (`log.txt`; th
 
 - If it closes unexpectedly right after starting, the next start is a **safe start**: the virtual mic is turned off
   (it says so at the top), so it can't get stuck crashing.
-- **Send crash report** (shown after a crash) and **About → Report a problem** open a pre-filled issue on this
-  repository with your version, system and the last log lines (shortened to fit in a link). The full report is copied
-  to your clipboard and saved as `crash-report.txt` in the log folder, so you can paste or attach it. Your user name
-  and home folder are removed, and you review everything (signed in to GitHub) before clicking Create.
+- **Send crash report** (shown after a crash) and **About → Report a problem** open an editable preview of your version, system and recent log lines. Review and remove private information before selecting **Send public report**. The Cloudflare relay creates a public GitHub issue without requiring a GitHub account and can recognize identical reports. Nothing is submitted automatically. **Open GitHub manually** remains available as a fallback and saves the full report locally and to the clipboard.
 - Still stuck? Rename `settings.json` in that folder and start again; it starts with everything off.
 
 ## Notes
