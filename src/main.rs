@@ -71,6 +71,13 @@ struct Settings {
 }
 
 /// Shown after the previous run ended unexpectedly.
+struct ReportDraft {
+    title: String,
+    body: String,
+    pending: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    result: Option<Result<String, String>>,
+}
+
 struct CrashNotice {
     prev: crashlog::PrevRun,
     /// The virtual mic was switched off because the crash happened right after starting.
@@ -195,6 +202,7 @@ struct MixerApp {
     ext_reloaded: HashSet<String>,
     about: bool,
     crash: Option<CrashNotice>,
+    report: Option<ReportDraft>,
     last_heartbeat: Instant,
     /// Version chosen in the About page's list, waiting for confirmation.
     install_pick: Option<(updater::Version, bool)>,
@@ -314,6 +322,7 @@ impl MixerApp {
             ext_reloaded: HashSet::new(),
             about: false,
             crash,
+            report: None,
             last_heartbeat: Instant::now(),
             install_pick: None,
             versions_requested: false,
@@ -806,16 +815,13 @@ impl MixerApp {
                 ui.add_space(4.0);
             }
             ui.label(
-                "You can send a report so it can be fixed. It opens a pre-filled issue on the project's \
-                 GitHub page with your version, Windows/Linux version and the last lines of the activity log \
-                 (your user name and home folder are removed). The full report is also copied to your clipboard. \
-                 You need to be signed in to GitHub; review it there and click Create.",
+                "You can review and send a crash report without a GitHub account. Reports are public on GitHub. Nothing is sent until you approve."
             );
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if ui.button(RichText::new("Send crash report").strong()).clicked() {
                     let title = format!("Crash report: {} on {}", prev.version, crashlog::os_description());
-                    send_report(ui.ctx(), &title, &crashlog::report_text(Some(&prev)));
+                    self.report = Some(ReportDraft::new(title, crashlog::report_text(Some(&prev))));
                     close = true;
                 }
                 if ui.button(if copied { "Copied" } else { "Copy details" }).clicked() {
@@ -838,6 +844,59 @@ impl MixerApp {
                 c.open = false;
             }
         }
+    }
+
+    fn report_dialog(&mut self, ctx: &egui::Context) {
+        let Some(draft) = &mut self.report else { return };
+        if let Some(rx) = &draft.pending {
+            match rx.try_recv() {
+                Ok(result) => { draft.result = Some(result); draft.pending = None; }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    draft.result = Some(Err("Report sender stopped unexpectedly.".into()));
+                    draft.pending = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        let mut close = false;
+        let modal = egui::Modal::new(egui::Id::unique("report-preview")).show(ctx, |ui| {
+            ui.set_max_width(520.0);
+            ui.heading("Review report");
+            ui.label("This report will be sent through Cloudflare and published on GitHub. Review and remove any private information before sending. No GitHub account is needed.");
+            let busy = draft.pending.is_some();
+            let sent = matches!(&draft.result, Some(Ok(_)));
+            ui.add_enabled(!busy && !sent, egui::TextEdit::singleline(&mut draft.title));
+            egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                ui.add_enabled(!busy && !sent, egui::TextEdit::multiline(&mut draft.body).desired_width(500.0));
+            });
+            if let Some(result) = &draft.result {
+                match result {
+                    Ok(msg) => { ui.label(msg); }
+                    Err(msg) => { ui.label(msg); }
+                }
+            }
+            if busy { ui.spinner(); ui.label("Sending report…"); }
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(!busy && !sent && !draft.title.trim().is_empty() && !draft.body.trim().is_empty(), egui::Button::new("Send public report")).clicked() {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let title = draft.title.clone();
+                    let body = draft.body.clone();
+                    let ctx = ui.ctx().clone();
+                    draft.pending = Some(rx);
+                    draft.result = None;
+                    std::thread::spawn(move || {
+                        let _ = tx.send(submit_relay_report(&title, &body));
+                        ctx.request_repaint();
+                    });
+                }
+                if ui.add_enabled(!busy && !sent, egui::Button::new("Open GitHub manually")).clicked() {
+                    send_report(ui.ctx(), &draft.title, &draft.body);
+                }
+                if ui.button("Copy details").clicked() { ui.ctx().copy_text(draft.body.clone()); }
+                if ui.add_enabled(!busy, egui::Button::new("Close")).clicked() { close = true; }
+            });
+        });
+        if close || (draft.pending.is_none() && modal.should_close()) { self.report = None; }
     }
 
     /// Confirm installing a version picked on the About page.
@@ -1083,7 +1142,7 @@ impl MixerApp {
                 ui.label(
                     RichText::new(
                         "Tab and App Mixer keeps a short activity log (log.txt; the previous run's is log-previous.txt). \
-                         If something goes wrong, \"Report a problem\" opens a pre-filled GitHub issue with your \
+                         If something goes wrong, \"Report a problem\" lets you review and send a public GitHub issue with your \
                          version, system and the last log lines (user name and home folder removed) for you to review.",
                     )
                     .small()
@@ -1092,7 +1151,7 @@ impl MixerApp {
                 ui.horizontal(|ui| {
                     if ui.button("Report a problem").clicked() {
                         let title = format!("Problem report: {} on {}", updater::VERSION, crashlog::os_description());
-                        send_report(ui.ctx(), &title, &crashlog::report_text(None));
+                        self.report = Some(ReportDraft::new(title, crashlog::report_text(None)));
                     }
                     if let Some(d) = crashlog::dir() {
                         if ui.button("Open log folder").clicked() {
@@ -1961,6 +2020,7 @@ impl eframe::App for MixerApp {
         self.ext_dialog(&ctx);
         self.install_dialog(&ctx);
         self.crash_dialog(&ctx);
+        self.report_dialog(&ctx);
         self.reload_outdated_extensions();
         // Animate meters at 20 fps only while something is moving; otherwise just check once a
         // second (changes from the audio system trigger an immediate redraw anyway).
@@ -1979,6 +2039,36 @@ impl eframe::App for MixerApp {
             }
         }
     }
+}
+
+impl ReportDraft {
+    fn new(title: String, body: String) -> Self {
+        Self { title, body, pending: None, result: None }
+    }
+}
+
+fn submit_relay_report(title: &str, body: &str) -> Result<String, String> {
+    use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .tls_config(TlsConfig::builder().provider(TlsProvider::Rustls)
+            .root_certs(RootCerts::PlatformVerifier).build())
+        .timeout_global(Some(Duration::from_secs(25)))
+        .build().into();
+    let payload = serde_json::json!({"title": title, "body": body, "consent": true}).to_string();
+    let mut response = agent.post("https://micmixer-crash-relay.nullarc500-cloudflare.workers.dev/report")
+        .header("Content-Type", "application/json")
+        .send(payload.as_bytes())
+        .map_err(|_| "Could not confirm submission. Wait before retrying, or use manual reporting.".to_string())?;
+    let raw = response.body_mut().read_to_string().map_err(|_| "Could not read relay response.".to_string())?;
+    let value: serde_json::Value = serde_json::from_str(&raw).map_err(|_| "Invalid relay response.".to_string())?;
+    if value["success"].as_bool() != Some(true) {
+        return Err("Relay did not confirm submission. Wait before retrying.".into());
+    }
+    let number = value["issue_number"].as_u64().ok_or("Relay did not return an issue number.")?;
+    let duplicate = value["duplicate"].as_bool().unwrap_or(false);
+    Ok(if duplicate { format!("Report already recorded as GitHub issue #{number}.") }
+        else { format!("Report sent successfully as GitHub issue #{number}.") })
 }
 
 /// Copies the full report to the clipboard, saves it as crash-report.txt in the log folder and
