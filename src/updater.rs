@@ -267,7 +267,7 @@ impl Updater {
             return State::Failed("Unexpected reply from GitHub".into());
         };
         let tag = rel.tag_name.trim_start_matches('v').to_string();
-        if rel.draft || !newer(&tag, VERSION) {
+        if rel.draft || rel.prerelease || !newer(&tag, VERSION) {
             return if self.is_paused() { State::Paused(None) } else { State::UpToDate };
         }
         if self.is_paused() {
