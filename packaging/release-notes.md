@@ -1,3 +1,22 @@
+## Developer Mode in 0.9.5
+
+Open **Settings & About → Developer Mode** to opt in to experimental update notifications.
+Stable stays installed and continues running until you confirm a newer developer download.
+An orange **DEV** and version identify a running experimental build. Use your usual stable
+shortcut or AppImage for both channels. The developer executable requires that launcher.
+
+Stable updates pause while you are opted in. Choose **Disable and restore stable** and confirm
+to resume the stable channel with your original settings. Developer settings start with defaults
+and stay in the `developer` subfolder alongside separate logs. The browser extension and
+system audio devices are still shared. Manage startup and shortcuts in stable.
+
+The launcher verifies the download against GitHub's SHA-256 digest. It restores stable offline
+if startup fails, the first mixer frame takes longer than 45 seconds, or three unexpected exits
+occur within five minutes. The first two crashes restart DEV. Recovery opens an editable
+report. **Send public report** publishes it on GitHub. Closing the preview sends nothing.
+**Check relay** makes a health request only. **Force test crash** really terminates DEV after
+confirmation, so avoid using it during calls.
+
 ## Download
 
 | File | For |
@@ -20,8 +39,8 @@ After installing, Tab and App Mixer **updates itself**: it checks this page when
 - Confirmation popup at every 10% step above 100%.
 - Virtual mic for Discord / Zoom / OBS: your mic plus only the apps you tick.
 - Start when you log in (optional), automatic updates.
-- About page: version, update status and "Check for updates now", what it can and can't do.
-- Go back to an earlier version (About → Other versions); automatic updates pause until you resume them.
+- Settings & About: version, update status and "Check for updates now", what it can and can't do.
+- Go back to an earlier version (Settings & About → Other versions); automatic updates pause until you resume them.
 - Light on resources: level meters pause while the window is minimized, and background wake-ups are kept low.
 
 The Windows build has not been tested on real Windows hardware yet. Please report any problems.

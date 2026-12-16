@@ -2018,7 +2018,7 @@ impl eframe::App for MixerApp {
         self.install_dialog(&ctx);
         self.crash_dialog(&ctx);
         self.report_dialog(&ctx);
-        developer::ready();
+        if self.backend.as_ref().is_some_and(|thread| !thread.is_finished()) { developer::ready(); }
         if !developer::DEV { self.reload_outdated_extensions(); }
         // Animate meters at 20 fps only while something is moving; otherwise just check once a
         // second (changes from the audio system trigger an immediate redraw anyway).
@@ -2047,6 +2047,7 @@ impl ReportDraft {
 
 fn submit_relay_report(title: &str, body: &str) -> Result<String, String> {
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .tls_config(TlsConfig::builder().provider(TlsProvider::Rustls)

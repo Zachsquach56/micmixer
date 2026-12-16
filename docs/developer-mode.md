@@ -27,4 +27,23 @@ Use GitHub prereleases with distinct tags and assets, and exclude them from stab
 - Test crash and test relay controls behave as labeled.
 - No automatic stable publication from develop.
 
-This document specifies intended behavior, not completed implementation.
+## Release procedure
+
+Pushes to develop validate packages without publishing. Use the Release workflow on develop
+with channel developer and a version such as 0.9.6-dev.1, with a base higher than stable.
+Only the disposable build checkout is versioned. The prerelease supplies a Windows executable
+and Linux AppImage for the stable supervisor. An experimental installer would overwrite
+the stable launcher and is intentionally omitted. GitHub provides the SHA-256 digests
+used by the updater. SHA256SUMS is also attached for manual verification.
+
+For an approved stable release, merge the tested commit to main and dispatch Release on main
+with channel stable and the exact Cargo version. Check the published tag, asset digests and
+latest release before announcing it. Do not publish if recovery checks fail.
+
+## Recovery diagnostics
+
+Look in the developer subdirectory of the settings folder for supervisor.log, log.txt,
+log-previous.txt and failed (quarantined version and digest). The active file selects a
+verified local build. The enabled flag alone never authorizes a download. The session lock
+belongs to the installed launcher. DEV reports readiness after the first mixer frame with
+the audio thread running. A disconnected audio server alone does not mean startup failed.

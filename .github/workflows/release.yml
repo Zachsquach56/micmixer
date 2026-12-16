@@ -64,9 +64,11 @@ jobs:
           packaging/build-release.sh
           test -s dist/MicMixer-Windows-x64.exe
           test -s dist/MicMixer-x86_64.AppImage
-          if [[ ! -f dist/MicMixer-Setup.exe ]]; then
+          if [[ "${{ inputs.channel }}" == developer ]]; then
+            test ! -e dist/MicMixer-Setup.exe
             echo 'Experimental downloads are launched only from stable Settings.' > dist/notes.md
           else
+            test -s dist/MicMixer-Setup.exe
             cp packaging/release-notes.md dist/notes.md
             xvfb-run -a python3 packaging/recovery-smoke.py
           fi
@@ -79,8 +81,24 @@ jobs:
           path: dist/
           if-no-files-found: error
 
-  publish:
+  windows:
     needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+      - name: Check native Windows supervisor
+        if: inputs.channel != 'developer'
+        shell: pwsh
+        run: |
+          git clone --no-checkout "https://github.com/$env:GITHUB_REPOSITORY.git" source
+          git -C source checkout --detach "$env:GITHUB_SHA"
+          if ($LASTEXITCODE) { throw 'Checkout failed' }
+          ./source/packaging/windows/recovery-smoke.ps1
+
+  publish:
+    needs: [build, windows]
     if: github.event_name == 'workflow_dispatch' && (inputs.channel == 'stable' || inputs.channel == 'developer')
     permissions:
       contents: write

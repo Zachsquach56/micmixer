@@ -249,7 +249,7 @@ pub fn report_url(title: &str, body: &str) -> String {
                 continue;
             }
         }
-        body.truncate(body.len() - 200);
+        body.truncate(body.floor_char_boundary(body.len() - 200));
     }
     format!(
         "https://github.com/{}/issues/new?labels=crash&title={}&body={}",

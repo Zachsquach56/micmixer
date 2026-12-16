@@ -59,6 +59,7 @@ fn disable() -> Result<(), String> {
         fs::remove_file(file("enabled")).map_err(|e| e.to_string())?;
     }
     let _ = fs::remove_file(file("active"));
+    let _ = fs::remove_file(file("exits"));
     Ok(())
 }
 fn failure(times: &mut Vec<u64>, now: u64) -> bool {
@@ -76,6 +77,9 @@ fn monitor(
     if ready.exists() {
         fs::remove_file(ready).map_err(|e| e.to_string())?;
     }
+    // AppImage extraction can introduce a wrapper process.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Launch failed ({:?})", e.kind()))?;
@@ -85,9 +89,17 @@ fn monitor(
             return child.wait().map(|s| s.success()).map_err(|e| e.to_string());
         }
         match child.try_wait() {
+            Ok(Some(status)) if fs::read_to_string(ready).ok().as_deref() == Some(version) => {
+                return Ok(status.success());
+            }
             Ok(Some(status)) => return Err(format!("Exited before UI startup ({status})")),
             Ok(None) if start.elapsed() < timeout => std::thread::sleep(Duration::from_millis(100)),
             _ => {
+                #[cfg(unix)]
+                // SAFETY: this is the private process group created above, before reaping.
+                unsafe {
+                    libc::kill(-(child.id() as i32), libc::SIGKILL);
+                }
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err("Startup timeout or process error".into());
@@ -197,6 +209,8 @@ pub fn enter() -> Option<fs::File> {
         };
         let msg = format!("Recovered to stable {VERSION} after DEV {version} failed. {reason}");
         record(&msg);
+        // Quarantine first, so an interrupted recovery cannot restart a failed build.
+        let _ = fs::rename(file("active"), file("failed"));
         let _ = disable();
         let _ = write("recovered", &msg);
         let _ = fs::remove_file(file("exits"));
@@ -237,9 +251,11 @@ pub struct Panel {
     confirm: Option<Action>,
     job: Option<std::thread::JoinHandle<Result<Response, String>>>,
     checked: Option<Instant>,
+    installing: bool,
 }
 impl Panel {
     fn check(&mut self) {
+        self.confirm = None;
         self.checked = Some(Instant::now());
         self.message = "Checking developer releases…".into();
         self.available = None;
@@ -259,6 +275,7 @@ impl Panel {
             );
         }
         if self.job.as_ref().is_some_and(|j| j.is_finished()) {
+            self.installing = false;
             self.message = match self
                 .job
                 .take()
@@ -287,6 +304,7 @@ impl Panel {
             };
         }
         if enabled()
+            && self.confirm.is_none()
             && self.job.is_none()
             && self.checked.is_none_or(|t| t.elapsed().as_secs() > 21600)
         {
@@ -297,68 +315,117 @@ impl Panel {
         }
     }
     pub fn show(&mut self, ui: &mut egui::Ui, report: &mut Option<crate::ReportDraft>, busy: bool) {
-        ui.group(|ui|{
+        ui.group(|ui| {
             ui.heading("Developer Mode");
-            let mut on=enabled();
-            ui.label(format!("Running {} {VERSION} · Updates: {}",if DEV{"DEV"}else{"stable"},if on{"developer"}else{"stable"}));
-            if self.job.is_some(){ui.spinner();}
-            ui.label(&self.message);
-            ui.add_enabled_ui(self.job.is_none(),|ui|{
-                if !on {
-                    if ui.add_enabled(!busy,egui::Checkbox::new(&mut on,"Notify me about experimental builds")).changed(){
-                        let _=fs::remove_file(file("active"));
-                        if let Err(e)=write("enabled","yes"){self.message=e}else{self.check()}
-                    }
-                    if busy{ui.label("Finish the stable update or check first.");}
-                    return
+            let mut on = enabled();
+            let running = if DEV { "DEV" } else { "stable" };
+            let channel = if on { "developer" } else { "stable" };
+            ui.label(format!("Running {running} {VERSION} · Updates: {channel}"));
+            if self.job.is_some() { ui.spinner(); }
+            if !self.message.is_empty() { ui.label(&self.message); }
+            if !on {
+                let toggle = egui::Checkbox::new(&mut on, "Notify me about experimental builds");
+                if ui.add_enabled(!busy, toggle).changed() {
+                    if let Err(e) = enable() { self.message=e } else { self.check() }
                 }
-                ui.label("Experimental builds may crash. Stable updates are paused. Your stable settings stay separate.");
-                ui.horizontal_wrapped(|ui|{
-                    if ui.button("Check developer updates").clicked(){self.check()}
-                    if self.available.is_some() && ui.button("Install developer update…").clicked(){self.confirm=Some(Action::Install)}
-                    if ui.button("Disable and restore stable…").clicked(){self.confirm=Some(Action::Restore)}
-                    if DEV && ui.button("Force test crash…").clicked(){self.confirm=Some(Action::Crash)}
-                    if ui.button("Check relay (no submission)").clicked(){
-                        self.job=Some(std::thread::spawn(||{
-                            let body=updater::agent().get("https://micmixer-crash-relay.nullarc500-cloudflare.workers.dev/").call().map_err(|e|e.to_string())?.body_mut().read_to_string().map_err(|e|e.to_string())?;
-                            let v:serde_json::Value=serde_json::from_str(&body).map_err(|e|e.to_string())?;
-                            if v["status"]=="online" && v["configured"]==true{Ok(Response::Healthy)}else{Err("Relay not ready".into())}
-                        }));
-                    }
-                    if ui.button("Preview public test issue…").clicked(){
-                        *report=Some(crate::ReportDraft::new(format!("MicMixer {VERSION} relay test"),"Intentional public test of the MicMixer crash relay.".into()));
-                    }
-                });
-                if let Some(action)=&self.confirm{
-                    let label=match action{
-                        Action::Install=>format!("Download, verify and restart into {}?",self.available.as_ref().map(|v|v.version.as_str()).unwrap_or("DEV")),
-                        Action::Restore=>"Disable developer updates and return to the installed stable app and its original settings? Developer files will be kept.".into(),
-                        Action::Crash=>"Terminate DEV now? Three crashes in five minutes restore stable.".into()
-                    };
-                    ui.label(label);
-                    if ui.button("Confirm").clicked(){
-                        match self.confirm.take().unwrap(){
-                            Action::Install=>if let Some(v)=self.available.clone(){
-                                self.message="Downloading and checking SHA-256…".into();
-                                self.job=Some(std::thread::spawn(move||updater::stage(&v).map(|_|Response::Installed)));
-                            },
-                            Action::Crash=>{record("User requested test crash");std::process::abort()},
-                            Action::Restore=>match disable(){
-                                Ok(())=>{
-                                    self.available=None;
-                                    self.message="Stable updates restored.".into();
-                                    if DEV{ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close)}
-                                }
-                                Err(e)=>self.message=e
-                            }
-                        }
-                    }
-                    if ui.button("Cancel").clicked(){self.confirm=None}
+                if busy { ui.label("Finish the stable update or check first."); }
+                return;
+            }
+            ui.label("Experimental builds may crash. Stable updates are paused. Your stable settings stay separate.");
+            if self.confirm.is_some() {
+                self.confirmation(ui);
+                return;
+            }
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(self.job.is_none(), egui::Button::new("Check developer updates")).clicked() {
+                    self.check();
+                }
+                if let Some(v) = &self.available {
+                    let button=egui::Button::new(format!("Install {}…",v.version));
+                    if ui.add_enabled(self.job.is_none(),button).clicked() { self.confirm=Some(Action::Install); }
+                }
+                if ui.add_enabled(!self.installing, egui::Button::new("Disable and restore stable…")).clicked(){
+                    self.confirm=Some(Action::Restore);
+                }
+                if DEV && !self.installing && ui.button("Force test crash…").clicked(){
+                    self.confirm=Some(Action::Crash);
+                }
+                if ui.add_enabled(self.job.is_none(),egui::Button::new("Check relay (no submission)")).clicked(){
+                    self.message="Checking relay…".into();
+                    self.job=Some(std::thread::spawn(health));
+                }
+                if ui.button("Preview public test issue…").clicked(){
+                    *report=Some(crate::ReportDraft::new(format!("MicMixer {VERSION} relay test"),"Intentional public test of the MicMixer crash relay.".into()));
                 }
             });
         });
     }
+    fn confirmation(&mut self, ui: &mut egui::Ui) {
+        let label=match self.confirm.as_ref().unwrap(){
+            Action::Install=>format!("Download, verify and restart into {}?",self.available.as_ref().unwrap().version),
+            Action::Restore=>"Disable developer updates and return to the installed stable app and its original settings? Developer files will be kept.".into(),
+            Action::Crash=>"Terminate DEV now? Three crashes in five minutes restore stable.".into()
+        };
+        ui.label(label);
+        if ui.button("Cancel").clicked() {
+            self.confirm = None;
+            return;
+        }
+        if !ui.button("Confirm").clicked() {
+            return;
+        }
+        match self.confirm.take().unwrap() {
+            Action::Install => {
+                let v = self.available.take().unwrap();
+                self.installing = true;
+                self.message = "Downloading and checking SHA-256…".into();
+                self.job = Some(std::thread::spawn(move || {
+                    record(&format!("Approved download {}", v.version));
+                    updater::stage(&v).map(|_| Response::Installed)
+                }));
+            }
+            Action::Crash => {
+                record("User requested test crash");
+                std::process::abort()
+            }
+            Action::Restore => match disable() {
+                Ok(()) => {
+                    self.job = None;
+                    self.available = None;
+                    self.message = "Stable updates restored.".into();
+                    if DEV {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close)
+                    }
+                }
+                Err(e) => self.message = e,
+            },
+        }
+    }
 }
+
+fn enable() -> Result<(), String> {
+    if file("active").exists() {
+        fs::remove_file(file("active")).map_err(|e| e.to_string())?;
+    }
+    write("enabled", "yes")
+}
+
+fn health() -> Result<Response, String> {
+    let body = updater::agent()
+        .get("https://micmixer-crash-relay.nullarc500-cloudflare.workers.dev/")
+        .call()
+        .map_err(|e| e.to_string())?
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| e.to_string())?;
+    let v: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+    if v["status"] == "online" && v["configured"] == true {
+        Ok(Response::Healthy)
+    } else {
+        Err("Relay not ready".into())
+    }
+}
+
 fn restart() -> bool {
     let exe = std::env::var_os("APPIMAGE")
         .map(PathBuf::from)

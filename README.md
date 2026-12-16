@@ -53,7 +53,7 @@ Settings are saved in `%APPDATA%\MicMixer\settings.json` (kept if you uninstall)
 - **Mute**: the speaker button on each row.
 - **Microphone**: pick which mic at the top (or leave it on "System default"), set its level and mute.
 - **Start when I log in**: checkbox at the bottom of the window (starts Tab and App Mixer minimized).
-- **About** (top of the window): version, when it was built and updated, update status with
+- **Settings & About** (top of the window): version, when it was built and updated, update status with
   **Check for updates now**, what Tab and App Mixer can and can't do, links and the license.
 
 ## Pause / play
@@ -92,14 +92,33 @@ Notes:
   (on Linux, tick the whole browser for those). Shared tabs reach the call about two tenths of a second late.
 - Firefox isn't supported.
 
+## Developer Mode in 0.9.5
+
+Open **Settings & Settings & About → Developer Mode** to opt in to experimental update notifications.
+Stable stays installed and continues running until you confirm a newer developer download.
+An orange **DEV** and version identify a running experimental build. Use your usual stable
+shortcut or AppImage for both channels. The developer executable requires that launcher.
+
+Stable updates pause while you are opted in. Choose **Disable and restore stable** and confirm
+to resume the stable channel with your original settings. Developer settings start with defaults
+and stay in the `developer` subfolder alongside separate logs. The browser extension and
+system audio devices are still shared. Manage startup and shortcuts in stable.
+
+The launcher verifies the download against GitHub's SHA-256 digest. It restores stable offline
+if startup fails, the first mixer frame takes longer than 45 seconds, or three unexpected exits
+occur within five minutes. The first two crashes restart DEV. Recovery opens an editable
+report. **Send public report** publishes it on GitHub. Closing the preview sends nothing.
+**Check relay** makes a health request only. **Force test crash** really terminates DEV after
+confirmation, so avoid using it during calls.
+
 ## Automatic updates
 
 Tab and App Mixer checks this repository's Releases page when it starts (and every few hours). If there's a newer version,
 it downloads it, replaces itself and shows **Restart now** at the bottom of the window. Update checks use api.github.com; crash reports use a separate Cloudflare relay only when you approve submission. Updates work for the AppImage and the Windows .exe.
 
-**Going back to an earlier version:** About → **Other versions** → **Install** next to the version you want, then
+**Going back to an earlier version:** Settings & About → **Other versions** → **Install** next to the version you want, then
 **Restart now**. Installing an older version pauses automatic updates so you stay on it; **Resume automatic
-updates** (About page) brings you back to the newest. Versions from 0.6.0 on are listed (older ones can't pause
+updates** (Settings & About page) brings you back to the newest. Versions from 0.6.0 on are listed (older ones can't pause
 updates, so they'd update themselves straight back).
 
 ## Sending apps into a call (virtual mic)
@@ -149,7 +168,7 @@ Tab and App Mixer keeps a short activity log next to its settings (`log.txt`; th
 
 - If it closes unexpectedly right after starting, the next start is a **safe start**: the virtual mic is turned off
   (it says so at the top), so it can't get stuck crashing.
-- **Send crash report** (shown after a crash) and **About → Report a problem** open an editable preview of your version, system and recent log lines. Review and remove private information before selecting **Send public report**. The Cloudflare relay creates a public GitHub issue without requiring a GitHub account and can recognize identical reports. Nothing is submitted automatically. **Open GitHub manually** remains available as a fallback and saves the full report locally and to the clipboard.
+- **Send crash report** (shown after a crash) and **Settings & About → Report a problem** open an editable preview of your version, system and recent log lines. Review and remove private information before selecting **Send public report**. The Cloudflare relay creates a public GitHub issue without requiring a GitHub account and can recognize identical reports. Nothing is submitted automatically. **Open GitHub manually** remains available as a fallback and saves the full report locally and to the clipboard.
 - Still stuck? Rename `settings.json` in that folder and start again; it starts with everything off.
 
 ## Notes
