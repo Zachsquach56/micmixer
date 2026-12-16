@@ -90,7 +90,7 @@ pub fn init() {
     win::install();
 
     line(&format!(
-        "start: Tab and App Mixer {} on {} (exe: {})",
+        "start: MicMixer {} on {} (exe: {})",
         crate::updater::VERSION,
         os_description(),
         std::env::current_exe().map(|p| sanitize(&p.display().to_string())).unwrap_or_default()

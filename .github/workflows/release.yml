@@ -1,7 +1,5 @@
 name: Release
 on:
-  push:
-    branches: [develop]
   workflow_dispatch:
     inputs:
       channel:
@@ -116,4 +114,4 @@ jobs:
           flags=(--latest)
           if [[ "$CHANNEL" == developer ]]; then flags=(--prerelease --latest=false); fi
           gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "Tab and App Mixer $VERSION" --notes-file notes.md "${flags[@]}" MicMixer-* SHA256SUMS
+            --title "MicMixer $VERSION" --notes-file notes.md "${flags[@]}" MicMixer-* SHA256SUMS

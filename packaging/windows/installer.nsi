@@ -17,8 +17,8 @@ SetCompressor /SOLID lzma
 
 ; Display name. Internal names (install folder, MicMixer.exe, registry keys, the startup entry)
 ; stay "MicMixer" so existing installs, settings and auto-updates keep working after the rename.
-!define APP "Tab and App Mixer"
-!define OLDAPP "MicMixer"
+!define APP "MicMixer"
+!define OLDAPP "Tab and App Mixer"
 !define EXE "MicMixer.exe"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\MicMixer"
 !define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"

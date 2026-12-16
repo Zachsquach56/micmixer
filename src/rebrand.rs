@@ -1,10 +1,10 @@
-//! Windows: MicMixer was renamed "Tab and App Mixer" (0.7.0). People who update through the app
+//! Windows: Restore the MicMixer display name. People who update through the app
 //! never re-run the installer, so on start the app renames its own Start menu / desktop shortcuts
 //! and its Settings > Apps entry. Internal names (install folder, MicMixer.exe, settings, the
 //! startup entry) stay the same on purpose.
 
 #[cfg(windows)]
-pub const NAME: &str = "Tab and App Mixer";
+pub const NAME: &str = "MicMixer";
 
 #[cfg(windows)]
 pub fn run() {
@@ -18,7 +18,7 @@ pub fn run() {
         s.map(std::path::PathBuf::from)
     };
     for dir in [folder(FOLDERID_Programs), folder(FOLDERID_Desktop)].into_iter().flatten() {
-        let old = dir.join("MicMixer.lnk");
+        let old = dir.join("Tab and App Mixer.lnk");
         let new = dir.join(format!("{NAME}.lnk"));
         if old.exists() {
             if new.exists() {

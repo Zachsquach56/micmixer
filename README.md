@@ -1,6 +1,8 @@
-# Tab and App Mixer
+# MicMixer
 
-*Formerly MicMixer. The download files and some folders still carry the old name; that's intentional, so existing installs keep updating.*
+*Previously called Tab and App Mixer. Stable 0.9.5 keeps its original name and shortcuts.*
+**0.9.6-dev.1 test build** — Download the Windows or Linux test artifact from GitHub Actions. Extract the whole folder and follow README.txt. See Diagnostics for audio, browser connections, CPU and memory. The bundled 0.9.5 launcher uses a separate test profile.
+
 
 Per-app volume mixer with a microphone control and a virtual mic for calls.
 
@@ -18,13 +20,13 @@ From the **Releases** page (right side of the repository page):
 1. Download `MicMixer-x86_64.AppImage`.
 2. Right-click it → Properties → Permissions → tick "Allow executing file as program"
    (or in a terminal: `chmod +x MicMixer-x86_64.AppImage`).
-3. Double-click it, and click **Install** when asked (tick "Start Tab and App Mixer when I log in" if you want).
+3. Double-click it, and click **Install** when asked (tick "Start MicMixer when I log in" if you want).
 
-Installing moves Tab and App Mixer to `~/Applications/MicMixer.AppImage`, adds it and its icon to your Menu, and restarts it
+Installing moves MicMixer to `~/Applications/MicMixer.AppImage`, adds it and its icon to your Menu, and restarts it
 from there. No password is needed and nothing is installed system-wide. If you clicked "Not now", the **Install**
 button at the bottom of the window does the same.
 
-**Pinning to the panel:** open the Menu, right-click **Tab and App Mixer → Add to panel**.
+**Pinning to the panel:** open the Menu, right-click **MicMixer → Add to panel**.
 
 Settings are saved in `~/.config/micmixer/settings.json`. To uninstall, delete `~/Applications/MicMixer.AppImage`,
 `~/.local/share/applications/micmixer.desktop` and (if present) `~/.config/autostart/micmixer.desktop`.
@@ -35,11 +37,11 @@ Settings are saved in `~/.config/micmixer/settings.json`. To uninstall, delete `
 2. Windows SmartScreen may say "Windows protected your PC", because the app isn't code-signed.
    Click **More info → Run anyway**.
 3. Follow the wizard. It installs to `%LOCALAPPDATA%\Programs\MicMixer` (no admin rights needed), adds Start menu and
-   (optionally) desktop shortcuts, can start Tab and App Mixer with Windows, and registers an uninstaller under
+   (optionally) desktop shortcuts, can start MicMixer with Windows, and registers an uninstaller under
    **Settings → Apps**.
 4. To send apps into calls you also need the free **VB-CABLE** driver. The wizard's "Get VB-CABLE" option opens the
    download page: unzip it, right-click `VBCABLE_Setup_x64.exe` → **Run as administrator** → Install Driver, then
-   restart your PC. Tab and App Mixer also shows a "Get VB-CABLE" button if it's missing.
+   restart your PC. MicMixer also shows a "Get VB-CABLE" button if it's missing.
 
 Settings are saved in `%APPDATA%\MicMixer\settings.json` (kept if you uninstall).
 
@@ -52,9 +54,9 @@ Settings are saved in `%APPDATA%\MicMixer\settings.json` (kept if you uninstall)
   Turning it back down re-arms those confirmations.
 - **Mute**: the speaker button on each row.
 - **Microphone**: pick which mic at the top (or leave it on "System default"), set its level and mute.
-- **Start when I log in**: checkbox at the bottom of the window (starts Tab and App Mixer minimized).
+- **Start when I log in**: checkbox at the bottom of the window (starts MicMixer minimized).
 - **Settings & About** (top of the window): version, when it was built and updated, update status with
-  **Check for updates now**, what Tab and App Mixer can and can't do, links and the license.
+  **Check for updates now**, what MicMixer can and can't do, links and the license.
 
 ## Pause / play
 
@@ -70,21 +72,21 @@ Linux and Windows only know which *program* plays sound. A small browser extensi
 sound, such as "YouTube – Video 1" or "Discord | #general", nested under its browser, with its own volume (0–100%),
 pause/play and mute.
 
-Install it once per browser. Tab and App Mixer keeps the extension in its own folder and updates it for you:
-1. In Tab and App Mixer, click **Browser tab control** (bottom of the window) and **Copy folder path**.
+Install it once per browser. MicMixer keeps the extension in its own folder and updates it for you:
+1. In MicMixer, click **Browser tab control** (bottom of the window) and **Copy folder path**.
 2. Open `brave://extensions` (or `chrome://extensions`, `edge://extensions`).
 3. Turn on **Developer mode** (top right). If an older "MicMixer Tab Control" is listed, click **Remove**.
 4. Click **Load unpacked** and paste or choose that folder.
 
-That's it. While Tab and App Mixer is running, tabs that play sound appear under the browser's row. After Tab and App Mixer updates,
+That's it. While MicMixer is running, tabs that play sound appear under the browser's row. After MicMixer updates,
 it reloads the extension with the new version automatically. (`MicMixer-Tab-Control-extension.zip` on the Releases
 page is the same extension, for manual installs.)
-The extension only talks to Tab and App Mixer on your own computer (127.0.0.1), and nothing is sent anywhere else.
+The extension only talks to MicMixer on your own computer (127.0.0.1), and nothing is sent anywhere else.
 
 Notes:
 - Tab volume works on normal audio and video, such as YouTube, X, Twitch, Discord calls and most sites. Sound that a
   page generates itself (some web games) only responds to mute.
-- The website keeps its own volume slider, and Tab and App Mixer's tab slider scales on top of it.
+- The website keeps its own volume slider, and MicMixer's tab slider scales on top of it.
 - Each tab has its own "send to call" checkbox (with the virtual mic on): tick one tab or ten, and only those go
   into the call, so a Discord call in another tab doesn't echo. On Linux, ticking the browser itself sends all its
   tabs. On Windows that is turned off (capturing a whole browser crashes there), so tick tabs one by one.
@@ -113,7 +115,7 @@ confirmation, so avoid using it during calls.
 
 ## Automatic updates
 
-Tab and App Mixer checks this repository's Releases page when it starts (and every few hours). If there's a newer version,
+MicMixer checks this repository's Releases page when it starts (and every few hours). If there's a newer version,
 it downloads it, replaces itself and shows **Restart now** at the bottom of the window. Update checks use api.github.com; crash reports use a separate Cloudflare relay only when you approve submission. Updates work for the AppImage and the Windows .exe.
 
 **Going back to an earlier version:** Settings & About → **Other versions** → **Install** next to the version you want, then
@@ -125,7 +127,7 @@ updates, so they'd update themselves straight back).
 
 1. Tick **"Virtual mic: send my mic + the apps I tick into calls"**.
 2. In Discord / Zoom / OBS / Teams, choose as your microphone:
-   - Linux: **"Tab and App Mixer Virtual Mic"**
+   - Linux: **"MicMixer Virtual Mic"**
    - Windows: **"CABLE Output (VB-Audio Virtual Cable)"**
 3. Tick the checkbox at the left of each app (or browser tab) you want people on the call to hear.
    Unticked apps, and any new app that starts making sound, play **only to you**. Ticked apps and tabs are listed
@@ -143,12 +145,12 @@ Hear can only be unticked while Send is on (an app you neither hear nor send is 
 for browser tabs. Choices are remembered by app name.
 
 **Windows note on Send only (apps):** Windows has no private audio channel, so Send only mutes the app in Windows while
-Tab and App Mixer keeps copying its sound into the call. On some Windows versions muting an app also silences that copy.
+MicMixer keeps copying its sound into the call. On some Windows versions muting an app also silences that copy.
 If people on your call can't hear a Send only app, tick Hear again, or set that app's **Output device** to
 **"CABLE Input (VB-Audio Virtual Cable)"** in Windows Settings → System → Sound → Volume mixer (and untick Send for it in
-Tab and App Mixer so it isn't sent twice). Browser tabs aren't affected. The app shows this as **"(i) Windows note"**
+MicMixer so it isn't sent twice). Browser tabs aren't affected. The app shows this as **"(i) Windows note"**
 above the list.
-When Tab and App Mixer closes, the virtual mic is removed and every app goes back to your normal output.
+When MicMixer closes, the virtual mic is removed and every app goes back to your normal output.
 The call app then falls back to your real mic.
 
 ## Windows differences
@@ -156,14 +158,14 @@ The call app then falls back to your real mic.
 - Windows caps app and mic volume at 100% for what you hear. With the virtual mic on, the mic
   slider goes to 150%, but the part above 100% only boosts your voice in the call. The "Ticked apps in mix"
   slider also goes to 150% for the call only.
-- Apps are never rerouted on Windows. Tab and App Mixer copies the ticked apps' sound, so they keep playing to
+- Apps are never rerouted on Windows. MicMixer copies the ticked apps' sound, so they keep playing to
   your speakers exactly as before.
 - Don't set "CABLE Input" as your Windows default speaker, or everything would go into the call.
 - The mic level meter only moves while something is using the mic (the virtual mic counts).
 
 ## Troubleshooting and crash reports
 
-Tab and App Mixer keeps a short activity log next to its settings (`log.txt`; the previous run's is `log-previous.txt`):
+MicMixer keeps a short activity log next to its settings (`log.txt`; the previous run's is `log-previous.txt`):
 `~/.config/micmixer/` on Linux, `%APPDATA%\MicMixer\` on Windows.
 
 - If it closes unexpectedly right after starting, the next start is a **safe start**: the virtual mic is turned off
@@ -197,7 +199,7 @@ Everything at once (AppImage, Windows installer + .exe, extension zip into `dist
 
 Releases are published from the public repository, [Zachsquach56/micmixer](https://github.com/Zachsquach56/micmixer).
 Change `version` in `Cargo.toml` (e.g. to `0.4.0`) and push to its `main`. GitHub Actions builds the files and creates
-the `v0.4.0` tag and Release automatically, and every installed Tab and App Mixer picks it up on its next start. You can also
+the `v0.4.0` tag and Release automatically, and every installed MicMixer picks it up on its next start. You can also
 re-run it from that repository's **Actions** tab. Pushes that don't change the version don't publish anything.
 
 `cargo run --release` works for a quick local build.

@@ -29,7 +29,7 @@ Use GitHub prereleases with distinct tags and assets, and exclude them from stab
 
 ## Release procedure
 
-Pushes to develop validate packages without publishing. Use the Release workflow on develop
+Pushes to develop build test artifacts using packaging/test/VERSION without publishing. Advance that file for the next development build. Use the Release workflow on develop
 with channel developer and a version such as 0.9.6-dev.1, with a base higher than stable.
 Only the disposable build checkout is versioned. The prerelease supplies a Windows executable
 and Linux AppImage for the stable supervisor. An experimental installer would overwrite

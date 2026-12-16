@@ -172,12 +172,12 @@ enum SessionEnd {
 
 fn session(shared: &Arc<Mutex<Shared>>, rx: &Receiver<Cmd>, repaint: impl Fn() + Clone + 'static) -> SessionEnd {
     let mut props = Proplist::new().unwrap();
-    let _ = props.set_str(properties::APPLICATION_NAME, "Tab and App Mixer");
+    let _ = props.set_str(properties::APPLICATION_NAME, "MicMixer");
     let _ = props.set_str(properties::APPLICATION_ID, "io.github.micmixer");
     let _ = props.set_str(properties::APPLICATION_ICON_NAME, "audio-input-microphone");
 
     let Some(mut ml) = Mainloop::new() else { return SessionEnd::Lost };
-    let Some(ctx) = Context::new_with_proplist(&ml, "Tab and App Mixer", &props) else { return SessionEnd::Lost };
+    let Some(ctx) = Context::new_with_proplist(&ml, "MicMixer", &props) else { return SessionEnd::Lost };
     let ctx = Rc::new(RefCell::new(ctx));
     if ctx.borrow_mut().connect(None, CtxFlags::NOFLAGS, None).is_err() {
         return SessionEnd::Lost;
@@ -358,7 +358,7 @@ fn feed_tabs(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, inner: &Rc
             let spec = Spec { format: Format::S16le, channels: 2, rate: RATE };
             let Some(mut props) = Proplist::new() else { continue };
             let _ = props.set_str(properties::APPLICATION_ID, "io.github.micmixer");
-            let _ = props.set_str(properties::APPLICATION_NAME, "Tab and App Mixer");
+            let _ = props.set_str(properties::APPLICATION_NAME, "MicMixer");
             let _ = props.set_str(properties::MEDIA_NAME, "micmixer_tab");
             let Some(mut st) = Stream::new_with_proplist(&mut ctx.borrow_mut(), "micmixer_tab", &spec, None, &mut props)
             else {
@@ -578,7 +578,7 @@ fn new_meter(
     let spec = Spec { format: Format::FLOAT32NE, channels: 1, rate: 25 };
     let mut props = Proplist::new()?;
     let _ = props.set_str(properties::APPLICATION_ID, "io.github.micmixer");
-    let _ = props.set_str(properties::APPLICATION_NAME, "Tab and App Mixer");
+    let _ = props.set_str(properties::APPLICATION_NAME, "MicMixer");
     let _ = props.set_str(properties::MEDIA_NAME, "micmixer_peak");
     let stream = Stream::new_with_proplist(&mut ctx.borrow_mut(), "micmixer_peak", &spec, None, &mut props)?;
     let stream = Rc::new(RefCell::new(stream));
@@ -914,7 +914,7 @@ fn reconcile_vmic(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, inner
             shared,
             flags,
             "module-null-sink",
-            format!("sink_name={MIX_SINK} sink_properties='device.description=\"Tab and App Mixer Mix (internal)\"'"),
+            format!("sink_name={MIX_SINK} sink_properties='device.description=\"MicMixer Mix (internal)\"'"),
             |m, i| m.null_sink = Some(i),
         );
         return;
@@ -926,7 +926,7 @@ fn reconcile_vmic(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, inner
             shared,
             flags,
             "module-null-sink",
-            format!("sink_name={SHARE_SINK} sink_properties='device.description=\"Tab and App Mixer Shared Apps (internal)\"'"),
+            format!("sink_name={SHARE_SINK} sink_properties='device.description=\"MicMixer Shared Apps (internal)\"'"),
             |m, i| m.share_sink = Some(i),
         );
         return;
@@ -939,7 +939,7 @@ fn reconcile_vmic(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, inner
             flags,
             "module-null-sink",
             format!(
-                "sink_name={SEND_ONLY_SINK} sink_properties='device.description=\"Tab and App Mixer Send Only (internal)\"'"
+                "sink_name={SEND_ONLY_SINK} sink_properties='device.description=\"MicMixer Send Only (internal)\"'"
             ),
             |m, i| m.send_only_sink = Some(i),
         );
@@ -954,7 +954,7 @@ fn reconcile_vmic(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, inner
             "module-remap-source",
             format!(
                 "master={MIX_SINK}.monitor source_name={VIRTUAL_MIC} \
-                 source_properties='device.description=\"Tab and App Mixer Virtual Mic\"'"
+                 source_properties='device.description=\"MicMixer Virtual Mic\"'"
             ),
             |m, i| m.remap = Some(i),
         );

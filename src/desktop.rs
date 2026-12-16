@@ -61,7 +61,7 @@ fn entry_text(exe: &Path) -> String {
     format!(
         "[Desktop Entry]\n\
          Type=Application\n\
-         Name=Tab and App Mixer\n\
+         Name=MicMixer\n\
          GenericName=Per-app volume mixer\n\
          Comment=Control each app's volume and your microphone, and send chosen apps into calls\n\
          Exec=\"{}\"\n\
@@ -116,7 +116,7 @@ pub fn install(autostart: bool) -> Result<PathBuf, String> {
             .join("autostart/micmixer.desktop");
         std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
         let text = format!(
-            "[Desktop Entry]\nType=Application\nName=Tab and App Mixer\nExec=\"{}\" --minimized\nIcon=micmixer\n\
+            "[Desktop Entry]\nType=Application\nName=MicMixer\nExec=\"{}\" --minimized\nIcon=micmixer\n\
              Terminal=false\nX-GNOME-Autostart-enabled=true\n{MARKER}\n",
             dest.display().to_string().replace('"', "\\\"")
         );

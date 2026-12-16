@@ -14,6 +14,10 @@ mod rebrand;
 mod tab_audio;
 mod updater;
 mod developer;
+mod diagnostics;
+
+#[derive(PartialEq, Eq)]
+enum Page { Mixer, Diagnostics, Settings }
 #[cfg(target_os = "linux")]
 mod pulse;
 #[cfg(target_os = "linux")]
@@ -192,7 +196,8 @@ struct MixerApp {
     /// Browsers already asked to reload an outdated extension this run.
     ext_reloaded: HashSet<String>,
     dev: developer::Panel,
-    about: bool,
+    page: Page,
+    diagnostics: diagnostics::Dashboard,
     crash: Option<CrashNotice>,
     report: Option<ReportDraft>,
     last_heartbeat: Instant,
@@ -208,7 +213,7 @@ enum SliderResult {
 }
 
 impl MixerApp {
-    fn new(cc: &eframe::CreationContext) -> Self {
+    fn new(cc: &eframe::CreationContext, start: Instant) -> Self {
         // Renamed from MicMixer: rename old Windows shortcuts etc. (no-op elsewhere).
         if !developer::DEV { rebrand::run(); }
         let mut settings = load_settings();
@@ -313,7 +318,8 @@ impl MixerApp {
             ext_help: false,
             ext_reloaded: HashSet::new(),
             dev: Default::default(),
-            about: false,
+            page: Page::Mixer,
+            diagnostics: diagnostics::Dashboard::new(start),
             crash,
             report: developer::recovery(),
             last_heartbeat: Instant::now(),
@@ -577,7 +583,7 @@ impl MixerApp {
             ui.add_space(4.0);
             ui.label(
                 RichText::new(
-                    "Tab and App Mixer keeps this folder up to date and reloads the extension after updates, \
+                    "MicMixer keeps this folder up to date and reloads the extension after updates, \
                      so you only do this once.",
                 )
                 .small()
@@ -613,15 +619,15 @@ impl MixerApp {
         let mut autostart = self.install_autostart;
         let resp = egui::Modal::new(egui::Id::unique("install")).show(ctx, |ui| {
             ui.set_max_width(380.0);
-            ui.heading("Install Tab and App Mixer?");
+            ui.heading("Install MicMixer?");
             ui.add_space(4.0);
             ui.label(
-                "Tab and App Mixer will move itself to your Applications folder, add itself and its icon to your \
+                "MicMixer will move itself to your Applications folder, add itself and its icon to your \
                  Menu (so you can pin it to the panel), and restart from there. No password needed; \
                  updates install automatically.",
             );
             ui.add_space(6.0);
-            ui.checkbox(&mut autostart, "Start Tab and App Mixer when I log in");
+            ui.checkbox(&mut autostart, "Start MicMixer when I log in");
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if ui.button(RichText::new("Install").strong()).clicked() {
@@ -680,7 +686,7 @@ const BROWSER_SEND_TIP: &str = "Send the WHOLE browser: every tab goes into the 
 /// Sending a whole browser (not single tabs) is blocked on Windows: capturing the browser process
 /// crashes there (issue #14). Linux keeps it.
 const WHOLE_BROWSER_SEND_BLOCKED: bool = cfg!(windows);
-const BROWSER_SEND_BLOCKED_TIP: &str = "Sending a whole browser is turned off on Windows: it makes Tab and App Mixer crash.\n\n\
+const BROWSER_SEND_BLOCKED_TIP: &str = "Sending a whole browser is turned off on Windows: it makes MicMixer crash.\n\n\
     Tick Send on the individual tabs below instead (needs the browser extension, see \"Browser tab control\"). \
     Sorry for the inconvenience!";
 
@@ -694,12 +700,12 @@ fn is_browser(name: &str) -> bool {
 #[cfg(windows)]
 const WINDOWS_NOTE: &str = "Windows note about \"Send only\" (Hear unticked):\n\n\
     Windows has no private audio channel, so Send only works by muting the app in Windows while \
-    Tab and App Mixer keeps copying its sound into your call. On some Windows versions muting an app \
+    MicMixer keeps copying its sound into your call. On some Windows versions muting an app \
     also silences that copy, so the call hears nothing.\n\n\
     If people on your call can't hear a Send only app:\n\
     1. Easiest: tick Hear again (you hear it too), or\n\
     2. Open Windows Settings > System > Sound > Volume mixer, find the app and set its Output device \
-    to \"CABLE Input (VB-Audio Virtual Cable)\". It then plays only into calls. In Tab and App Mixer, \
+    to \"CABLE Input (VB-Audio Virtual Cable)\". It then plays only into calls. In MicMixer, \
     untick Send for that app so it isn't sent twice. Set the output back to Default to undo.\n\n\
     Browser tabs aren't affected: their Send only works the same on every system.";
 
@@ -797,7 +803,7 @@ impl MixerApp {
         let mut copied = c.copied;
         let resp = egui::Modal::new(egui::Id::unique("crash")).show(ctx, |ui| {
             ui.set_max_width(420.0);
-            ui.heading("Tab and App Mixer closed unexpectedly last time");
+            ui.heading("MicMixer closed unexpectedly last time");
             ui.add_space(4.0);
             if safe_start {
                 ui.colored_label(
@@ -902,10 +908,10 @@ impl MixerApp {
             ui.heading(format!("{} version {}?", if older { "Go back to" } else { "Switch to" }, v.version));
             ui.add_space(4.0);
             ui.label(if newest {
-                "Tab and App Mixer will download it and ask you to restart. Automatic updates stay on.".to_string()
+                "MicMixer will download it and ask you to restart. Automatic updates stay on.".to_string()
             } else {
                 format!(
-                    "Tab and App Mixer will download it and ask you to restart. Automatic updates will be paused so you \
+                    "MicMixer will download it and ask you to restart. Automatic updates will be paused so you \
                      stay on {}; use \"Resume automatic updates\" on the About page to come back.",
                     v.version
                 )
@@ -943,7 +949,7 @@ impl MixerApp {
         };
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(4.0);
-            ui.heading(format!("Tab and App Mixer {}", updater::VERSION));
+            ui.heading(format!("MicMixer {}", updater::VERSION));
             ui.label(RichText::new(format!("{platform} · built {}", env!("MICMIXER_BUILD_DATE"))).weak());
             ui.add_space(8.0);
 
@@ -1019,7 +1025,7 @@ impl MixerApp {
                     }
                 });
                 ui.label(
-                    RichText::new("Tab and App Mixer checks for updates when it starts and every few hours, and installs them itself.")
+                    RichText::new("MicMixer checks for updates when it starts and every few hours, and installs them itself.")
                         .small()
                         .weak(),
                 );
@@ -1092,7 +1098,7 @@ impl MixerApp {
             // ---- What it can do ----
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new("What Tab and App Mixer can do").strong());
+                ui.label(RichText::new("What MicMixer can do").strong());
                 bullet(ui, "Show every app that plays sound: apps making sound on top, quiet ones below, both alphabetical.");
                 if cfg!(windows) {
                     bullet(ui, "Set each app's volume (0–100%) and mute it, with live level meters.");
@@ -1106,7 +1112,7 @@ impl MixerApp {
                 if cfg!(windows) {
                     bullet(ui, "Virtual mic (with the free VB-CABLE driver): send your mic plus only the apps you tick into Discord, Zoom, OBS…");
                 } else {
-                    bullet(ui, "Virtual mic: send your mic plus only the apps you tick into Discord, Zoom, OBS… (\"Tab and App Mixer Virtual Mic\").");
+                    bullet(ui, "Virtual mic: send your mic plus only the apps you tick into Discord, Zoom, OBS… (\"MicMixer Virtual Mic\").");
                 }
                 bullet(ui, "With the extension, tick individual browser tabs to send just those tabs into a call. Ticked apps and tabs are listed first.");
                 bullet(ui, "Choose where each app or tab plays: Hear (your headset), Send (the call), or both. Untick Hear on a sent app to make it \"Send only\": the call hears it, you don't.");
@@ -1137,7 +1143,7 @@ impl MixerApp {
                 ui.label(RichText::new("Troubleshooting").strong());
                 ui.label(
                     RichText::new(
-                        "Tab and App Mixer keeps a short activity log (log.txt; the previous run's is log-previous.txt). \
+                        "MicMixer keeps a short activity log (log.txt; the previous run's is log-previous.txt). \
                          If something goes wrong, \"Report a problem\" lets you review and send a public GitHub issue with your \
                          version, system and the last log lines (user name and home folder removed) for you to review.",
                     )
@@ -1177,7 +1183,7 @@ impl MixerApp {
                 ui.add_space(4.0);
                 ui.label(RichText::new("Copyright © 2026 Zachsquach56").strong());
                 ui.label(
-                    "Tab and App Mixer (formerly MicMixer) is free software: you can redistribute it and/or modify it under the terms of the \
+                    "MicMixer is free software: you can redistribute it and/or modify it under the terms of the \
                      GNU General Public License, version 3, as published by the Free Software Foundation. \
                      It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even \
                      the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.",
@@ -1323,6 +1329,7 @@ fn pct_label(ui: &mut egui::Ui, v: f32) {
 
 impl eframe::App for MixerApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.diagnostics.tick();
         if self.last_heartbeat.elapsed() > Duration::from_secs(30) {
             self.last_heartbeat = Instant::now();
             crashlog::heartbeat();
@@ -1515,20 +1522,21 @@ impl eframe::App for MixerApp {
         // ---- Layout ----
         egui::CentralPanel::default().show(ui, |ui| {
             // Page switch.
-            ui.horizontal(|ui| {
-                if ui.selectable_label(!self.about, RichText::new("Mixer").strong()).clicked() {
-                    self.about = false;
-                }
-                if ui.selectable_label(self.about, RichText::new("Settings & About").strong()).clicked() {
-                    self.about = true;
-                }
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut self.page, Page::Mixer, RichText::new("Mixer").strong());
+                ui.selectable_value(&mut self.page, Page::Diagnostics, RichText::new("Diagnostics").strong());
+                ui.selectable_value(&mut self.page, Page::Settings, RichText::new("Settings & About").strong());
                 self.dev.tick(ui);
                 if let updater::State::Ready(v) = self.updater.state() {
                     ui.colored_label(Color32::from_rgb(90, 210, 120), RichText::new(format!("· {v} ready, restart to update")).small());
                 }
             });
             ui.add_space(2.0);
-            if self.about {
+            if self.page == Page::Diagnostics {
+                self.diagnostics.show(ui, &self.shared, &self.bridge);
+                return;
+            }
+            if self.page == Page::Settings {
                 self.about_page(ui);
                 return;
             }
@@ -1656,7 +1664,7 @@ impl eframe::App for MixerApp {
                 if let (Some(url), Some(_)) = (&self.caps.vmic_install_url, &vmic.error) {
                     if vmic.enabled {
                         ui.horizontal(|ui| {
-                            ui.label("Tab and App Mixer needs the free VB-CABLE virtual audio driver for this.");
+                            ui.label("MicMixer needs the free VB-CABLE virtual audio driver for this.");
                             if ui.button("Get VB-CABLE").clicked() {
                                 open_url(url);
                             }
@@ -1664,7 +1672,7 @@ impl eframe::App for MixerApp {
                         ui.label(
                             RichText::new(
                                 "Install it (run VBCABLE_Setup_x64.exe as administrator), restart your PC, \
-                                 then reopen Tab and App Mixer.",
+                                 then reopen MicMixer.",
                             )
                             .small()
                             .weak(),
@@ -1961,7 +1969,7 @@ impl eframe::App for MixerApp {
                         }
                     }
                     if self.menu_missing && !self.menu_prompt {
-                        if ui.small_button("Install").on_hover_text("Move Tab and App Mixer to Applications and add it to the Menu").clicked() {
+                        if ui.small_button("Install").on_hover_text("Move MicMixer to Applications and add it to the Menu").clicked() {
                             self.menu_prompt = true;
                         }
                     }
@@ -1978,13 +1986,13 @@ impl eframe::App for MixerApp {
                 // Updates.
                 match self.updater.state() {
                     updater::State::Downloading(v) => {
-                        ui.label(RichText::new(format!("Downloading Tab and App Mixer {v}…")).small().weak());
+                        ui.label(RichText::new(format!("Downloading MicMixer {v}…")).small().weak());
                     }
                     updater::State::Ready(v) => {
                         ui.horizontal(|ui| {
                             ui.colored_label(
                                 Color32::from_rgb(90, 210, 120),
-                                RichText::new(format!("Tab and App Mixer {v} is installed.")).small(),
+                                RichText::new(format!("MicMixer {v} is installed.")).small(),
                             );
                             if ui.small_button("Restart now").clicked() && self.updater.restart() {
                                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1992,7 +2000,7 @@ impl eframe::App for MixerApp {
                         });
                     }
                     updater::State::Failed(e) => {
-                        ui.label(RichText::new(e).small().weak()).on_hover_text("Tab and App Mixer checks again in a few hours.");
+                        ui.label(RichText::new(e).small().weak()).on_hover_text("MicMixer checks again in a few hours.");
                     }
                     _ => {}
                 }
@@ -2018,6 +2026,7 @@ impl eframe::App for MixerApp {
         self.install_dialog(&ctx);
         self.crash_dialog(&ctx);
         self.report_dialog(&ctx);
+        self.diagnostics.frame();
         if self.backend.as_ref().is_some_and(|thread| !thread.is_finished()) { developer::ready(); }
         if !developer::DEV { self.reload_outdated_extensions(); }
         // Animate meters at 20 fps only while something is moving; otherwise just check once a
@@ -2100,6 +2109,7 @@ fn open_url(url: &str) {
 }
 
 fn main() -> eframe::Result {
+    let start = Instant::now();
     let Some(_session) = developer::enter() else {return Ok(())};
     crashlog::init();
     #[cfg(unix)]
@@ -2110,7 +2120,7 @@ fn main() -> eframe::Result {
     }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title(format!("Tab and App Mixer {}", updater::VERSION))
+            .with_title(format!("MicMixer {}", updater::VERSION))
             .with_app_id("micmixer")
             .with_inner_size([640.0, 620.0])
             .with_min_inner_size([460.0, 360.0])
@@ -2121,7 +2131,7 @@ fn main() -> eframe::Result {
             }),
         ..Default::default()
     };
-    eframe::run_native("MicMixer", options, Box::new(|cc| Ok(Box::new(MixerApp::new(cc)))))
+    eframe::run_native("MicMixer", options, Box::new(move |cc| Ok(Box::new(MixerApp::new(cc, start)))))
 }
 
 #[cfg(test)]

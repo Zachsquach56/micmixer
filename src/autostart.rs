@@ -45,7 +45,7 @@ pub fn set(on: bool) -> Result<(), String> {
     let exe = program().ok_or("Not running as an AppImage")?;
     std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
     let text = format!(
-        "[Desktop Entry]\nType=Application\nName=Tab and App Mixer\nExec=\"{}\" --minimized\nIcon=micmixer\n\
+        "[Desktop Entry]\nType=Application\nName=MicMixer\nExec=\"{}\" --minimized\nIcon=micmixer\n\
          Terminal=false\nX-GNOME-Autostart-enabled=true\nX-MicMixer-AppImage=true\n",
         exe.display().to_string().replace('"', "\\\"")
     );
