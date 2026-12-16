@@ -31,7 +31,10 @@ pub static TAB_AUDIO: LazyLock<TabAudio> = LazyLock::new(TabAudio::default);
 impl TabAudio {
     pub fn push(&self, key: Key, data: &[u8]) {
         let mut map = self.sources.lock().unwrap();
-        let src = map.entry(key).or_insert_with(|| Source { samples: VecDeque::new(), last: Instant::now() });
+        let src = map.entry(key).or_insert_with(|| {
+            crate::clog!("tab audio: receiving tab {} (frame {})", key.1, key.2);
+            Source { samples: VecDeque::new(), last: Instant::now() }
+        });
         src.samples.extend(data.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])));
         src.last = Instant::now();
         // Keep latency bounded if the browser runs ahead of the sound card.

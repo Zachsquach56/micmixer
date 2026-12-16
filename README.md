@@ -142,6 +142,18 @@ The call app then falls back to your real mic.
 - Don't set "CABLE Input" as your Windows default speaker, or everything would go into the call.
 - The mic level meter only moves while something is using the mic (the virtual mic counts).
 
+## Troubleshooting and crash reports
+
+Tab and App Mixer keeps a short activity log next to its settings (`log.txt`; the previous run's is `log-previous.txt`):
+`~/.config/micmixer/` on Linux, `%APPDATA%\MicMixer\` on Windows.
+
+- If it closes unexpectedly right after starting, the next start is a **safe start**: the virtual mic is turned off
+  (it says so at the top), so it can't get stuck crashing.
+- **Send crash report** (shown after a crash) and **About → Report a problem** open a pre-filled issue on this
+  repository with your version, system and the last log lines. Your user name and home folder are removed, and you
+  review everything before clicking Submit.
+- Still stuck? Rename `settings.json` in that folder and start again; it starts with everything off.
+
 ## Notes
 
 - Ticked apps reach your own speakers through a short internal loop, adding roughly 20–40 ms of delay

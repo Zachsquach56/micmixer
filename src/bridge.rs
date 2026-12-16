@@ -144,6 +144,7 @@ impl Bridge {
     /// `hear` = false: "send only" (muted in the browser, still sent to the call).
     pub fn set_tab_shared(&self, conn: u32, tab: i64, on: bool, hear: bool) {
         let hear = hear || !on;
+        crate::clog!("tab {tab}: send {}{}", if on { "on" } else { "off" }, if on && !hear { " (send only)" } else { "" });
         self.tab_mut(conn, tab, |t| {
             t.shared = on;
             t.hear = hear;
@@ -233,6 +234,7 @@ impl Bridge {
 
         self.pump(&mut ws, &rx, id, &repaint);
 
+        crate::clog!("extension disconnected (connection {id})");
         self.senders.lock().unwrap().remove(&id);
         self.browsers.lock().unwrap().remove(&id);
         crate::tab_audio::TAB_AUDIO.clear_connection(id);
@@ -258,6 +260,9 @@ impl Bridge {
                         if m.kind == "state" {
                             let mut b = self.browsers.lock().unwrap();
                             let e = b.entry(id).or_default();
+                            if e.name.is_empty() {
+                                crate::clog!("extension connected: {} v{} (connection {id})", m.browser, m.version);
+                            }
                             e.name = if m.browser.is_empty() { "Browser".into() } else { m.browser };
                             e.version = m.version;
                             e.tabs = m.tabs;

@@ -229,6 +229,7 @@ pub fn run(shared: Arc<Mutex<Shared>>, rx: Receiver<Cmd>, repaint: impl Fn() + C
     let mut mic_cache: (f32, bool) = (100.0, false);
     // Sessions we muted for "send only" (the copy for the call keeps going); we unmute only these.
     let mut send_only_muted: HashSet<u32> = HashSet::new();
+    let mut last_logged: (bool, bool, Option<String>, Vec<u32>) = (false, false, None, vec![]);
 
     loop {
         // ---- Commands ----
@@ -475,6 +476,27 @@ pub fn run(shared: Arc<Mutex<Shared>>, rx: Receiver<Cmd>, repaint: impl Fn() + C
         });
 
         // ---- Virtual mic ----
+        // Activity log (only when something changes).
+        let log_state = (vmic_on, cable_input.is_some(), mic.as_ref().map(|m| m.id.clone()), {
+            let mut p = pids_to_share.clone();
+            p.sort();
+            p
+        });
+        if log_state != last_logged {
+            let apps: Vec<String> = log_state
+                .3
+                .iter()
+                .map(|pid| format!("{} (pid {pid})", names.get(pid).map(|n| n.0.as_str()).unwrap_or("?")))
+                .collect();
+            crate::clog!(
+                "win: virtual mic {}, VB-CABLE {}, mic {}, capturing apps: [{}]",
+                if vmic_on { "on" } else { "off" },
+                if cable_ok { "found" } else { "NOT found" },
+                if log_state.2.is_some() { "selected" } else { "none" },
+                apps.join(", ")
+            );
+            last_logged = log_state;
+        }
         let mic_id = mic.as_ref().map(|m| m.id.clone());
         let mic_muted = mic_state.map(|m| m.1).unwrap_or(true);
         mixer.configure(MixerConfig {
@@ -582,7 +604,9 @@ impl Mixer {
             *t = std::thread::Builder::new()
                 .name("mixer".into())
                 .spawn(move || {
+                    crate::clog!("win mixer: starting");
                     let r = mixer_thread(&sh);
+                    crate::clog!("win mixer: stopped ({})", r.as_ref().err().map(|e| e.as_str()).unwrap_or("ok"));
                     let mut st = sh.status.lock().unwrap();
                     st.running = false;
                     if let Err(e) = r {
@@ -852,9 +876,16 @@ fn mixer_thread(sh: &MixerShared) -> Result<(), String> {
             (Some(want), Some((have, _))) if want == have => {}
             (Some(want), _) if mic_retry <= Instant::now() => {
                 mic = None;
+                crate::clog!("win mixer: opening mic capture");
                 match open_mic(&enumerator, want) {
-                    Ok(s) => mic = Some((want.clone(), s)),
-                    Err(_) => mic_retry = Instant::now() + Duration::from_secs(3),
+                    Ok(s) => {
+                        crate::clog!("win mixer: mic capture open");
+                        mic = Some((want.clone(), s))
+                    }
+                    Err(e) => {
+                        crate::clog!("win mixer: mic capture failed: {}", e.message());
+                        mic_retry = Instant::now() + Duration::from_secs(3)
+                    }
                 }
             }
             (None, Some(_)) => mic = None,
@@ -867,11 +898,14 @@ fn mixer_thread(sh: &MixerShared) -> Result<(), String> {
             if apps.contains_key(pid) || failed_pids.contains_key(pid) {
                 continue;
             }
+            crate::clog!("win mixer: opening per-app capture for pid {pid}");
             match open_process_loopback(*pid) {
                 Ok(s) => {
+                    crate::clog!("win mixer: per-app capture open for pid {pid} ({})", if s.pcm16 { "16-bit" } else { "float" });
                     apps.insert(*pid, s);
                 }
                 Err(e) => {
+                    crate::clog!("win mixer: per-app capture FAILED for pid {pid}: {} ({:?})", e.message(), e.code());
                     failed_pids.insert(*pid, Instant::now());
                     let msg = if e.code() == windows_core::HRESULT(0x80070032u32 as i32) {
                         "Per-app capture needs Windows 10 version 2004 or newer".to_string()

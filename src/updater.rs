@@ -151,6 +151,7 @@ impl Updater {
                     *u2.state.lock().unwrap() = State::Checking;
                     repaint();
                     let r = u2.check_and_install(&*repaint);
+                    crate::clog!("update check: {r:?}");
                     *u2.last_checked.lock().unwrap() = Some(std::time::SystemTime::now());
                     *u2.state.lock().unwrap() = r;
                     repaint();

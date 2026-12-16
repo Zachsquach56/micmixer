@@ -190,7 +190,10 @@ fn session(shared: &Arc<Mutex<Shared>>, rx: &Receiver<Cmd>, repaint: impl Fn() +
             return SessionEnd::Lost;
         }
         match ctx.borrow().get_state() {
-            CtxState::Ready => break,
+            CtxState::Ready => {
+                crate::clog!("linux: connected to the sound server");
+                break;
+            }
             CtxState::Failed | CtxState::Terminated => return SessionEnd::Lost,
             _ => {}
         }
@@ -730,6 +733,7 @@ fn load_module(
         fl.dirty.set(true);
         if idx == u32::MAX {
             i.vmic_failures += 1;
+            crate::clog!("linux: loading {what} failed");
             sh.lock().unwrap().vmic.error = Some(format!("Audio server refused to load {what}"));
             return;
         }

@@ -53,6 +53,13 @@ The app was renamed MicMixer → "Tab and App Mixer" in 0.7.0 **for display name
 - When measuring performance, compare against a build of the previous version under identical conditions, and make
   sure test sound loops are really stopped between runs.
 
+## Crash reports
+- `src/crashlog.rs`: activity log (`log.txt`/`log-previous.txt` next to settings), panic hook, Windows unhandled-
+  exception filter, `running.json` marker + heartbeat. Abnormal end < 2 min after start = safe start (virtual mic off).
+- Reports are pre-filled GitHub issues (label `crash`) the user submits; no tokens in the app. When debugging a
+  crash, read the issue's log lines: the last "win mixer:"/"tab audio:" lines show the step it died in. Add `clog!`
+  lines around new risky code (especially `unsafe` Windows calls).
+
 ## Working with the owner
 - Ask clarifying questions before building when anything is ambiguous; propose a design and confirm it.
 - "How hard would X be / don't run anything" means discuss only: no commands, builds or commits.

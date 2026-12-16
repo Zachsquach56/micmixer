@@ -3,6 +3,8 @@
 
 mod autostart;
 mod bridge;
+#[macro_use]
+mod crashlog;
 #[cfg(target_os = "linux")]
 mod desktop;
 mod extension;
@@ -66,6 +68,15 @@ struct Settings {
     /// Sent to the call but not heard yourself ("send only"); a subset of `shared_apps`.
     #[serde(default)]
     send_only_apps: Vec<String>,
+}
+
+/// Shown after the previous run ended unexpectedly.
+struct CrashNotice {
+    prev: crashlog::PrevRun,
+    /// The virtual mic was switched off because the crash happened right after starting.
+    safe_start: bool,
+    open: bool,
+    copied: bool,
 }
 
 #[cfg(windows)]
@@ -172,6 +183,8 @@ struct MixerApp {
     /// Browsers already asked to reload an outdated extension this run.
     ext_reloaded: HashSet<String>,
     about: bool,
+    crash: Option<CrashNotice>,
+    last_heartbeat: Instant,
     /// Version chosen in the About page's list, waiting for confirmation.
     install_pick: Option<(updater::Version, bool)>,
     versions_requested: bool,
@@ -188,6 +201,32 @@ impl MixerApp {
         // Renamed from MicMixer: rename old Windows shortcuts etc. (no-op elsewhere).
         rebrand::run();
         let mut settings = load_settings();
+        clog!(
+            "settings: virtual mic {}, {} app(s) sent ({} send only), mic {}",
+            if settings.virtual_mic { "on" } else { "off" },
+            settings.shared_apps.len(),
+            settings.send_only_apps.len(),
+            if settings.preferred_mic.is_some() { "chosen" } else { "default" }
+        );
+        // Crash-loop guard: the last run ended unexpectedly soon after starting, so start without
+        // the virtual mic (the part most likely involved) and say so.
+        let crash = crashlog::previous_crash().map(|prev| {
+            let safe_start = prev.crash_loop() && settings.virtual_mic;
+            if safe_start {
+                settings.virtual_mic = false;
+                save_settings(&settings);
+            }
+            clog!(
+                "previous run ({}) ended unexpectedly after {} s{}",
+                prev.version,
+                prev.uptime,
+                if safe_start { "; safe start: virtual mic off" } else { "" }
+            );
+            // Pop up only for crashes soon after starting; a long run that ended abruptly is often
+            // a shutdown/restart, so that just gets a small "Report last crash" button.
+            let open = prev.crash_loop();
+            CrashNotice { prev, safe_start, open, copied: false }
+        });
         // Remember when this version first ran here (shown on the About page).
         if settings.installed_version.as_deref() != Some(updater::VERSION) {
             settings.installed_version = Some(updater::VERSION.to_string());
@@ -263,6 +302,8 @@ impl MixerApp {
             ext_help: false,
             ext_reloaded: HashSet::new(),
             about: false,
+            crash,
+            last_heartbeat: Instant::now(),
             install_pick: None,
             versions_requested: false,
         }
@@ -725,6 +766,61 @@ fn ago(secs: u64) -> String {
 }
 
 impl MixerApp {
+    /// After an unexpected exit: explain, offer a pre-filled GitHub issue, the log, or nothing.
+    fn crash_dialog(&mut self, ctx: &egui::Context) {
+        let Some(c) = &mut self.crash else { return };
+        if !c.open || self.boost.is_some() {
+            return;
+        }
+        let (prev, safe_start) = (c.prev.clone(), c.safe_start);
+        let mut close = false;
+        let mut copied = c.copied;
+        let resp = egui::Modal::new(egui::Id::unique("crash")).show(ctx, |ui| {
+            ui.set_max_width(420.0);
+            ui.heading("Tab and App Mixer closed unexpectedly last time");
+            ui.add_space(4.0);
+            if safe_start {
+                ui.colored_label(
+                    Color32::from_rgb(240, 180, 60),
+                    "It crashed right after starting, so this time it started with the virtual mic OFF \
+                     (safe start). You can turn it back on at the top of the window.",
+                );
+                ui.add_space(4.0);
+            }
+            ui.label(
+                "You can send a report so it can be fixed. It opens a pre-filled issue on the project's \
+                 GitHub page with your version, Windows/Linux version and the last lines of the activity log \
+                 (your user name and home folder are removed). You review it there and click Submit.",
+            );
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button(RichText::new("Send crash report").strong()).clicked() {
+                    let title = format!("Crash report: {} on {}", prev.version, crashlog::os_description());
+                    open_url(&crashlog::report_url(&title, &crashlog::report_text(Some(&prev))));
+                    close = true;
+                }
+                if ui.button(if copied { "Copied" } else { "Copy details" }).clicked() {
+                    ui.ctx().copy_text(crashlog::report_text(Some(&prev)));
+                    copied = true;
+                }
+                if let Some(d) = crashlog::dir() {
+                    if ui.button("Open log folder").clicked() {
+                        open_url(&d.display().to_string());
+                    }
+                }
+                if ui.button("Close").clicked() {
+                    close = true;
+                }
+            });
+        });
+        if let Some(c) = &mut self.crash {
+            c.copied = copied;
+            if close || resp.should_close() {
+                c.open = false;
+            }
+        }
+    }
+
     /// Confirm installing a version picked on the About page.
     fn install_dialog(&mut self, ctx: &egui::Context) {
         let Some((v, newest)) = self.install_pick.clone() else { return };
@@ -961,6 +1057,33 @@ impl MixerApp {
             });
             ui.add_space(8.0);
 
+            // ---- Troubleshooting ----
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("Troubleshooting").strong());
+                ui.label(
+                    RichText::new(
+                        "Tab and App Mixer keeps a short activity log (log.txt; the previous run's is log-previous.txt). \
+                         If something goes wrong, \"Report a problem\" opens a pre-filled GitHub issue with your \
+                         version, system and the last log lines (user name and home folder removed) for you to review.",
+                    )
+                    .small()
+                    .weak(),
+                );
+                ui.horizontal(|ui| {
+                    if ui.button("Report a problem").clicked() {
+                        let title = format!("Problem report: {} on {}", updater::VERSION, crashlog::os_description());
+                        open_url(&crashlog::report_url(&title, &crashlog::report_text(None)));
+                    }
+                    if let Some(d) = crashlog::dir() {
+                        if ui.button("Open log folder").clicked() {
+                            open_url(&d.display().to_string());
+                        }
+                    }
+                });
+            });
+            ui.add_space(8.0);
+
             // ---- Links & legal ----
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -1126,6 +1249,10 @@ fn pct_label(ui: &mut egui::Ui, v: f32) {
 
 impl eframe::App for MixerApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.last_heartbeat.elapsed() > Duration::from_secs(30) {
+            self.last_heartbeat = Instant::now();
+            crashlog::heartbeat();
+        }
         // Runs even while minimized (the audio thread requests a repaint at least every 500 ms).
         if QUIT.load(std::sync::atomic::Ordering::SeqCst) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1405,6 +1532,16 @@ impl eframe::App for MixerApp {
                 // ---- Virtual mic ----
                 ui.separator();
                 let mut on = vmic.enabled;
+                if self.crash.as_ref().is_some_and(|c| c.safe_start) && !vmic.enabled {
+                    ui.colored_label(
+                        Color32::from_rgb(240, 180, 60),
+                        RichText::new(
+                            "Safe start: the virtual mic was turned off because the app closed unexpectedly right \
+                             after starting last time. Tick it below to turn it back on.",
+                        )
+                        .small(),
+                    );
+                }
                 ui.horizontal(|ui| {
                     if ui
                         .checkbox(&mut on, RichText::new("Virtual mic: send my mic + the apps I tick into calls").strong())
@@ -1422,8 +1559,12 @@ impl eframe::App for MixerApp {
                             s.vmic.enabled = on;
                             s.vmic.error = None;
                         }
+                        clog!("virtual mic turned {}", if on { "on" } else { "off" });
                         if !on {
                             self.bridge.share_none();
+                        }
+                        if let Some(c) = &mut self.crash {
+                            c.safe_start = false;
                         }
                         self.desk_approved = 100.0;
                         self.send(Cmd::Reconcile);
@@ -1729,6 +1870,16 @@ impl eframe::App for MixerApp {
                     if ui.small_button("Browser tab control").clicked() {
                         self.ext_help = true;
                     }
+                    if let Some(c) = &mut self.crash {
+                        if !c.open
+                            && ui
+                                .small_button("Report last crash")
+                                .on_hover_text("The last run didn't close normally. Click to review and send a report.")
+                                .clicked()
+                        {
+                            c.open = true;
+                        }
+                    }
                     if self.menu_missing && !self.menu_prompt {
                         if ui.small_button("Install").on_hover_text("Move Tab and App Mixer to Applications and add it to the Menu").clicked() {
                             self.menu_prompt = true;
@@ -1785,6 +1936,7 @@ impl eframe::App for MixerApp {
         self.menu_dialog(&ctx);
         self.ext_dialog(&ctx);
         self.install_dialog(&ctx);
+        self.crash_dialog(&ctx);
         self.reload_outdated_extensions();
         // Animate meters at 20 fps only while something is moving; otherwise just check once a
         // second (changes from the audio system trigger an immediate redraw anyway).
@@ -1793,6 +1945,7 @@ impl eframe::App for MixerApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        crashlog::clean_exit();
         let _ = self.tx.send(Cmd::Shutdown);
         if let Some(h) = self.backend.take() {
             // The backend removes the virtual mic modules before exiting; give it a moment.
@@ -1812,6 +1965,7 @@ fn open_url(url: &str) {
 }
 
 fn main() -> eframe::Result {
+    crashlog::init();
     #[cfg(unix)]
     unsafe {
         for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
