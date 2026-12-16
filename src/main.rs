@@ -94,10 +94,21 @@ fn settings_path() -> Option<PathBuf> {
 }
 
 fn load_settings() -> Settings {
-    settings_path()
+    let mut s: Settings = settings_path()
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if WHOLE_BROWSER_SEND_BLOCKED {
+        // Older versions allowed ticking a whole browser; drop it so it can't crash on start.
+        let before = s.shared_apps.len();
+        s.shared_apps.retain(|k| !is_browser(k));
+        s.send_only_apps.retain(|k| !is_browser(k));
+        if s.shared_apps.len() != before {
+            clog!("settings: whole-browser Send removed (blocked on Windows)");
+            save_settings(&s);
+        }
+    }
+    s
 }
 
 fn save_settings(s: &Settings) {
@@ -663,6 +674,13 @@ const SEND_TIP: &str = "Send: put it into the virtual mic, so the people on your
 const BROWSER_SEND_TIP: &str = "Send the WHOLE browser: every tab goes into the call, including tabs you open later \
     (a new page that starts playing would be heard on the call right away).\n\n\
     Safer: leave this off and tick Send on individual tabs (needs the browser extension, see \"Browser tab control\").";
+
+/// Sending a whole browser (not single tabs) is blocked on Windows: capturing the browser process
+/// crashes there (issue #14). Linux keeps it.
+const WHOLE_BROWSER_SEND_BLOCKED: bool = cfg!(windows);
+const BROWSER_SEND_BLOCKED_TIP: &str = "Sending a whole browser is turned off on Windows: it makes Tab and App Mixer crash.\n\n\
+    Tick Send on the individual tabs below instead (needs the browser extension, see \"Browser tab control\"). \
+    Sorry for the inconvenience!";
 
 /// Lower-case app key or program name of a web browser.
 fn is_browser(name: &str) -> bool {
@@ -1662,7 +1680,8 @@ impl eframe::App for MixerApp {
                                 txt = txt.color(ui.visuals().weak_text_color());
                             }
                             // Hear / Send: headset only (default), both, or send only.
-                            let send = app.settings.shared_apps.contains(key);
+                            let blocked = browser && WHOLE_BROWSER_SEND_BLOCKED;
+                            let send = app.settings.shared_apps.contains(key) && !blocked;
                             let send_only = send && app.settings.send_only_apps.contains(key);
                             let mut hear = !send_only;
                             let h = col_checkbox(ui, vmic_on && send, &mut hear)
@@ -1676,9 +1695,13 @@ impl eframe::App for MixerApp {
                                 app.set_send_only(key, !hear);
                             }
                             let mut on = send;
-                            let cb = col_checkbox(ui, vmic_on, &mut on)
+                            let cb = col_checkbox(ui, vmic_on && !blocked, &mut on)
                                 .on_hover_text(if browser { BROWSER_SEND_TIP } else { SEND_TIP })
-                                .on_disabled_hover_text("Turn on the virtual mic above to send apps into a call");
+                                .on_disabled_hover_text(if blocked {
+                                    BROWSER_SEND_BLOCKED_TIP
+                                } else {
+                                    "Turn on the virtual mic above to send apps into a call"
+                                });
                             if cb.changed() {
                                 if on {
                                     // The whole browser now goes to the call; don't send its tabs twice.
@@ -1761,7 +1784,7 @@ impl eframe::App for MixerApp {
                                 }
                             }
                         });
-                        if browser && vmic_on && app.settings.shared_apps.contains(key) {
+                        if browser && !WHOLE_BROWSER_SEND_BLOCKED && vmic_on && app.settings.shared_apps.contains(key) {
                             ui.horizontal(|ui| {
                                 ui.add_space(2.0 * COL_W + 2.0 * ui.spacing().item_spacing.x);
                                 ui.colored_label(

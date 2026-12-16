@@ -445,7 +445,10 @@ pub fn run(shared: Arc<Mutex<Shared>>, rx: Receiver<Cmd>, repaint: impl Fn() + C
             for s in sessions.values() {
                 let (name, binary) = names.get(&s.pid).cloned().unwrap_or_else(|| ("Unknown app".into(), String::new()));
                 let key = name.to_lowercase();
-                if vmic_on && s.pid != 0 && shared_apps.contains(&key) && !pids_to_share.contains(&s.pid) {
+                // Whole-browser capture crashes on Windows (issue #14), so browsers are never captured
+                // as a whole here; their tabs are sent through the extension instead.
+                let browser = crate::is_browser(&key) || crate::is_browser(&binary);
+                if vmic_on && s.pid != 0 && !browser && shared_apps.contains(&key) && !pids_to_share.contains(&s.pid) {
                     pids_to_share.push(s.pid);
                 }
                 let (volume, muted, active) = s.state;

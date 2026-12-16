@@ -86,9 +86,10 @@ Notes:
   page generates itself (some web games) only responds to mute.
 - The website keeps its own volume slider, and Tab and App Mixer's tab slider scales on top of it.
 - Each tab has its own "send to call" checkbox (with the virtual mic on): tick one tab or ten, and only those go
-  into the call, so a Discord call in another tab doesn't echo. Ticking the browser itself sends all its tabs.
-  Copy-protected audio (Spotify's web player, Netflix) and sound a page generates itself can't be sent per tab;
-  tick the whole browser for those. Shared tabs reach the call about two tenths of a second late.
+  into the call, so a Discord call in another tab doesn't echo. On Linux, ticking the browser itself sends all its
+  tabs. On Windows that is turned off (capturing a whole browser crashes there), so tick tabs one by one.
+  Copy-protected audio (Spotify's web player, Netflix) and sound a page generates itself can't be sent per tab
+  (on Linux, tick the whole browser for those). Shared tabs reach the call about two tenths of a second late.
 - Firefox isn't supported.
 
 ## Automatic updates
