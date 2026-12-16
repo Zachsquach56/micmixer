@@ -136,23 +136,26 @@ pub fn ready() {
     }
 }
 
+// Windows LockFileEx cannot lock an append-only handle. Never truncate a
+// lock while another launcher may own it.
+fn session_file(path: PathBuf) -> std::io::Result<fs::File> {
+    fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(path)
+}
+
 pub fn enter() -> Option<fs::File> {
     let base = crashlog::base()?;
     fs::create_dir_all(root()).ok()?;
-    let lock = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(base.join("session.lock"))
-        .ok()?;
+    let lock = session_file(base.join("session.lock")).ok()?;
     if DEV {
         if std::env::var("MICMIXER_SUPERVISED").as_deref() != Ok(VERSION) {
             return None;
         }
-        let audio = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(file("audio.lock"))
-            .ok()?;
+        let audio = session_file(file("audio.lock")).ok()?;
         audio.try_lock().ok()?;
         return Some(audio);
     }
@@ -166,11 +169,7 @@ pub fn enter() -> Option<fs::File> {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    let audio = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(file("audio.lock"))
-        .ok()?;
+    let audio = session_file(file("audio.lock")).ok()?;
     audio.try_lock().ok()?;
     drop(audio);
     while enabled() {
@@ -443,6 +442,18 @@ mod tests {
         assert!(!failure(&mut history, 100));
         assert!(!failure(&mut history, 302));
         assert!(failure(&mut history, 400));
+    }
+    #[test]
+    fn exclusive_session_lock() {
+        let path = std::env::temp_dir().join(format!("mm-session-{}", std::process::id()));
+        let owner = session_file(path.clone()).unwrap();
+        owner.try_lock().unwrap();
+        let other = session_file(path.clone()).unwrap();
+        assert!(other.try_lock().is_err());
+        drop(owner);
+        other.try_lock().unwrap();
+        drop(other);
+        fs::remove_file(path).unwrap();
     }
     #[test]
     fn isolated_profiles() {

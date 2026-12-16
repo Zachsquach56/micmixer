@@ -11,6 +11,8 @@ APPDIR=$(mktemp -d)/MicMixer.AppDir
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/scalable/apps"
 cp "target/$TARGET/release/micmixer" "$APPDIR/usr/bin/"
 cp packaging/micmixer.desktop "$APPDIR/" && cp packaging/micmixer.desktop "$APPDIR/usr/share/applications/"
+cp packaging/micmixer-256.png "$APPDIR/micmixer.png"
+ln -s micmixer.png "$APPDIR/.DirIcon"
 cp packaging/micmixer.svg "$APPDIR/" && cp packaging/micmixer.svg "$APPDIR/usr/share/icons/hicolor/scalable/apps/"
 ln -s usr/bin/micmixer "$APPDIR/AppRun"
 mkdir -p dist

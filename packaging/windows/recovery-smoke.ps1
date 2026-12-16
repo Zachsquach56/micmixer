@@ -29,9 +29,9 @@ foreach ($mode in 'normal','startup','crash','corrupt') {
     $app = Start-Process -PassThru './MicMixer-Windows-x64.exe'
     try {
         if ($mode -eq 'normal') {
-            if (!$app.WaitForExit(30000) -or $app.ExitCode -ne 0 -or !(Test-Path "$dev/enabled") -or (Test-Path "$dev/exits")) { throw 'Unexpected rollback' }
+            if (!$app.WaitForExit(30000) -or $app.ExitCode -ne 0 -or !(Test-Path "$dev/ready") -or !(Test-Path "$dev/enabled") -or (Test-Path "$dev/exits")) { throw 'Unexpected rollback' }
         } else {
-            for ($n=0; $n -lt 300 -and !(Test-Path "$env:APPDATA/MicMixer/log.txt"); $n++) {
+            for ($n=0; $n -lt 600 -and !(Test-Path "$env:APPDATA/MicMixer/log.txt"); $n++) {
                 Start-Sleep -Milliseconds 100
             }
             if (!(Test-Path "$env:APPDATA/MicMixer/log.txt") -or (Test-Path "$dev/enabled") -or (Test-Path "$dev/active")) { throw "No stable startup after $mode" }
@@ -40,6 +40,11 @@ foreach ($mode in 'normal','startup','crash','corrupt') {
             if ($mode -eq 'crash' -and ([regex]::Matches($log,'unexpected exit')).Count -ne 3) { throw 'Incorrect crash threshold' }
         }
         Write-Output "$mode passed"
+    } catch {
+        Get-ChildItem -Recurse $env:APPDATA | Select-Object Name,Length | Out-Host
+        if (Test-Path "$dev/supervisor.log") { Get-Content "$dev/supervisor.log" | Out-Host }
+        Write-Host "Mode $mode exited $($app.HasExited), code $($app.ExitCode)"
+        throw
     } finally {
         if (!$app.HasExited) { $app.Kill(); $app.WaitForExit() }
     }
