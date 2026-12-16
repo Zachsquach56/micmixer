@@ -94,7 +94,7 @@ Notes:
 
 ## Developer Mode in 0.9.5
 
-Open **Settings & Settings & About → Developer Mode** to opt in to experimental update notifications.
+Open **Settings & About → Developer Mode** to opt in to experimental update notifications.
 Stable stays installed and continues running until you confirm a newer developer download.
 An orange **DEV** and version identify a running experimental build. Use your usual stable
 shortcut or AppImage for both channels. The developer executable requires that launcher.
