@@ -8,13 +8,13 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::model::*;
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
-use windows::Win32::Foundation::{CloseHandle, E_FAIL, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, E_FAIL, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioMeterInformation};
 use windows::Win32::Media::Audio::*;
 use windows::Win32::Media::timeBeginPeriod;
@@ -25,7 +25,7 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::Threading::{
     CreateEventW, GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    QueryFullProcessImageNameW,
+    QueryFullProcessImageNameW, SetEvent, WaitForSingleObject,
 };
 use windows::Win32::System::Variant::VT_BLOB;
 use windows_core::{HRESULT, Interface, PCWSTR, PWSTR, implement};
@@ -740,27 +740,19 @@ fn open_mic(enumerator: &IMMDeviceEnumerator, id: &str) -> windows_core::Result<
 
 #[implement(IActivateAudioInterfaceCompletionHandler)]
 struct ActivateHandler {
-    /// COM pointers aren't `Send`; hand the activated IAudioClient over as a raw pointer.
-    tx: Mutex<Option<mpsc::Sender<Result<usize, HRESULT>>>>,
+    /// Event handle (as an integer so the handler is Send + Sync) signalled when activation is done.
+    /// The result is read by the caller from the operation object, on its own thread, the way
+    /// Microsoft's ApplicationLoopback sample does; nothing else happens on Windows' callback thread.
+    done: isize,
 }
 
 impl IActivateAudioInterfaceCompletionHandler_Impl for ActivateHandler_Impl {
     fn ActivateCompleted(
         &self,
-        op: windows_core::Ref<IActivateAudioInterfaceAsyncOperation>,
+        _op: windows_core::Ref<IActivateAudioInterfaceAsyncOperation>,
     ) -> windows_core::Result<()> {
-        let result = (|| unsafe {
-            let op = op.ok()?;
-            let mut hr = HRESULT(0);
-            let mut unk: Option<windows_core::IUnknown> = None;
-            op.GetActivateResult(&mut hr, &mut unk)?;
-            hr.ok()?;
-            let client = unk.ok_or_else(|| windows_core::Error::from(E_FAIL))?.cast::<IAudioClient>()?;
-            Ok::<usize, windows_core::Error>(client.into_raw() as usize)
-        })()
-        .map_err(|e| e.code());
-        if let Some(tx) = self.tx.lock().unwrap().take() {
-            let _ = tx.send(result);
+        unsafe {
+            let _ = SetEvent(HANDLE(self.done as *mut core::ffi::c_void));
         }
         Ok(())
     }
@@ -769,12 +761,17 @@ impl IActivateAudioInterfaceCompletionHandler_Impl for ActivateHandler_Impl {
 /// Capture one process (and its children) without touching anything else.
 /// Tries 32-bit float first, then the 16-bit PCM format Microsoft's own sample uses.
 fn open_process_loopback(pid: u32) -> windows_core::Result<Source> {
-    open_process_loopback_as(pid, false).or_else(|_| open_process_loopback_as(pid, true))
+    open_process_loopback_as(pid, false).or_else(|e| {
+        crate::clog!("win loopback: float format failed ({:?}), trying 16-bit", e.code());
+        open_process_loopback_as(pid, true)
+    })
 }
 
 fn open_process_loopback_as(pid: u32, pcm16: bool) -> windows_core::Result<Source> {
     unsafe {
-        let mut params = AUDIOCLIENT_ACTIVATION_PARAMS {
+        // Heap-allocated and kept alive until activation has finished (or leaked if it never does),
+        // so Windows can never read them after they're gone.
+        let mut params = Box::new(AUDIOCLIENT_ACTIVATION_PARAMS {
             ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
             Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
                 ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
@@ -782,27 +779,50 @@ fn open_process_loopback_as(pid: u32, pcm16: bool) -> windows_core::Result<Sourc
                     ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
                 },
             },
-        };
-        let mut pv = PROPVARIANT::default();
+        });
+        let mut pv = Box::new(PROPVARIANT::default());
         {
             let inner = &mut *pv.Anonymous.Anonymous;
             inner.vt = VT_BLOB;
             inner.Anonymous.blob.cbSize = std::mem::size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32;
-            inner.Anonymous.blob.pBlobData = &mut params as *mut _ as *mut u8;
+            inner.Anonymous.blob.pBlobData = &mut *params as *mut AUDIOCLIENT_ACTIVATION_PARAMS as *mut u8;
         }
-        let (tx, rx) = mpsc::channel();
-        let handler: IActivateAudioInterfaceCompletionHandler = ActivateHandler { tx: Mutex::new(Some(tx)) }.into();
-        let _op = ActivateAudioInterfaceAsync(
+        let done = CreateEventW(None, true, false, PCWSTR::null())?;
+        let handler: IActivateAudioInterfaceCompletionHandler = ActivateHandler { done: done.0 as isize }.into();
+        crate::clog!("win loopback: activating pid {pid} ({})", if pcm16 { "16-bit" } else { "float" });
+        let op = match ActivateAudioInterfaceAsync(
             VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
             &IAudioClient::IID,
-            Some(&pv),
+            Some(&*pv as *const PROPVARIANT),
             &handler,
-        )?;
-        let raw = rx
-            .recv_timeout(Duration::from_secs(3))
-            .map_err(|_| windows_core::Error::from(E_FAIL))?
-            .map_err(windows_core::Error::from)?;
-        let client = IAudioClient::from_raw(raw as *mut core::ffi::c_void);
+        ) {
+            Ok(op) => op,
+            Err(e) => {
+                let _ = CloseHandle(done);
+                return Err(e);
+            }
+        };
+        crate::clog!("win loopback: waiting for activation");
+        if WaitForSingleObject(done, 3000) != WAIT_OBJECT_0 {
+            // Still pending: leave everything Windows might touch alive rather than risk it.
+            crate::clog!("win loopback: activation timed out");
+            std::mem::forget(params);
+            std::mem::forget(pv);
+            std::mem::forget(handler);
+            std::mem::forget(op);
+            return Err(windows_core::Error::from(E_FAIL));
+        }
+        let _ = CloseHandle(done);
+        let mut hr = HRESULT(0);
+        let mut unk: Option<windows_core::IUnknown> = None;
+        op.GetActivateResult(&mut hr, &mut unk)?;
+        crate::clog!("win loopback: activation result {:?}", hr);
+        hr.ok()?;
+        let client: IAudioClient = unk.ok_or_else(|| windows_core::Error::from(E_FAIL))?.cast()?;
+        drop(op);
+        drop(handler);
+        drop(pv);
+        drop(params);
         let fmt = if pcm16 { pcm16_format() } else { float_format() };
         client.Initialize(
             AUDCLNT_SHAREMODE_SHARED,
@@ -812,10 +832,12 @@ fn open_process_loopback_as(pid: u32, pcm16: bool) -> windows_core::Result<Sourc
             &fmt,
             None,
         )?;
+        crate::clog!("win loopback: initialized");
         let event = CreateEventW(None, false, false, PCWSTR::null())?;
         client.SetEventHandle(event)?;
         let capture: IAudioCaptureClient = client.GetService()?;
         client.Start()?;
+        crate::clog!("win loopback: started");
         Ok(Source { client, capture, event: Some(event), ring: VecDeque::new(), primed: false, pcm16 })
     }
 }
