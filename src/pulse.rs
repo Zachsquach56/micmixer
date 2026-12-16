@@ -146,9 +146,12 @@ pub fn run(shared: Arc<Mutex<Shared>>, rx: Receiver<Cmd>, repaint: impl Fn() + C
         match session(&shared, &rx, repaint.clone()) {
             SessionEnd::Shutdown => return,
             SessionEnd::Lost => {
+                crate::tab_audio::TAB_AUDIO.reset();
+                crate::levels::MONITOR.store(false,std::sync::atomic::Ordering::Relaxed);
                 {
                     let mut s = shared.lock().unwrap();
                     s.connected = false;
+                    s.readers=None; s.endpoint=None;
                     s.streams.clear();
                     s.vmic.active = false;
                     s.vmic.desktop_stream = None;
@@ -313,6 +316,12 @@ fn session(shared: &Arc<Mutex<Shared>>, rx: &Receiver<Cmd>, repaint: impl Fn() +
                     shutdown(&mut ml, &ctx, &inner, shared);
                     return SessionEnd::Shutdown;
                 }
+                Ok(Cmd::Repair)=>{
+                    let enabled=shared.lock().unwrap().vmic.enabled;
+                    shutdown(&mut ml,&ctx,&inner,shared);
+                    shared.lock().unwrap().vmic.enabled=enabled;
+                    return SessionEnd::Lost;
+                }
                 Ok(cmd) => handle_cmd(&ctx, shared, &flags, cmd),
                 Err(TryRecvError::Empty) => break,
             }
@@ -322,6 +331,17 @@ fn session(shared: &Arc<Mutex<Shared>>, rx: &Receiver<Cmd>, repaint: impl Fn() +
         if last_dirty_check.elapsed() > Duration::from_millis(500) {
             flags.dirty.set(true);
             last_dirty_check = Instant::now();
+            let endpoint=shared.lock().unwrap().endpoint;
+            if let Some(endpoint)=endpoint{
+                let sh=shared.clone();
+                let mut count=0;
+                ctx.borrow().introspect().get_source_output_info_list(move|r|match r{
+                    ListResult::Item(i) if i.source==endpoint && !i.corked=>count+=1,
+                    ListResult::End=>{let mut s=sh.lock().unwrap();if s.endpoint==Some(endpoint){s.readers=Some(count);}},
+                    ListResult::Error=>sh.lock().unwrap().readers=None,
+                    _=>{}
+                });
+            }
         }
         if flags.dirty.replace(false) {
             reconcile_meters(&ctx, shared, &inner, &repaint);
@@ -333,7 +353,7 @@ fn session(shared: &Arc<Mutex<Shared>>, rx: &Receiver<Cmd>, repaint: impl Fn() +
     }
 }
 
-/// Play the audio of ticked browser tabs into the virtual mic's mix (one stream per tab/frame).
+/// Pull all inputs into the master block. Keep local playback and preview out of that mix.
 fn feed_tabs(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, inner: &Rc<RefCell<Inner>>) {
     use crate::tab_audio::{RATE, TAB_AUDIO};
     let (active, gain) = {
@@ -489,7 +509,22 @@ fn handle_cmd(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, flags: &R
         }
         Cmd::DesktopMixVolume(pct) => shared.lock().unwrap().vmic.desktop_volume=pct,
         Cmd::Reconcile => flags.dirty.set(true),
-        Cmd::Shutdown => {}
+        Cmd::DefaultInput(restore)=>{
+            let mut s=shared.lock().unwrap();
+            let target=if restore{
+                let Some(saved)=s.previous_default.clone() else{return};saved
+            }else{
+                if s.default_source.is_empty()||s.default_source==VIRTUAL_MIC||!s.vmic.active{return}
+                s.previous_default=Some(s.default_source.clone());
+                VIRTUAL_MIC.to_string()
+            };
+            drop(s);
+            let sh=shared.clone();
+            ctx.borrow_mut().set_default_source(&target,move|ok|{
+                if ok && restore{sh.lock().unwrap().previous_default=None}
+            });
+        }
+        Cmd::Repair|Cmd::Shutdown => {}
     }
 }
 
@@ -579,11 +614,13 @@ fn request_sinks(ctx: &Rc<RefCell<Context>>, inner: &Rc<RefCell<Inner>>, flags: 
 }
 
 fn request_sources(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, flags: &Rc<Flags>) {
+    let mut endpoint=None;
     let collected: Rc<RefCell<Vec<SourceEntry>>> = Rc::default();
     let (sh, fl) = (shared.clone(), flags.clone());
     ctx.borrow().introspect().get_source_info_list(move |r: ListResult<&SourceInfo>| match r {
         ListResult::Item(i) => {
             let name = i.name.as_deref().unwrap_or("").to_string();
+            if name==VIRTUAL_MIC{endpoint=Some(i.index);}
             if i.monitor_of_sink.is_some() || name.starts_with(TAG) || name.is_empty() {
                 return;
             }
@@ -598,7 +635,10 @@ fn request_sources(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, flag
         ListResult::End => {
             let mut v = std::mem::take(&mut *collected.borrow_mut());
             v.sort_by_key(|a| a.description.to_lowercase());
-            sh.lock().unwrap().sources = v;
+            let mut s=sh.lock().unwrap();
+            if s.endpoint!=endpoint{s.readers=None;}
+            s.endpoint=endpoint;
+            s.sources=v;
             fl.dirty.set(true);
         }
         ListResult::Error => {}
@@ -689,6 +729,7 @@ fn reconcile_meters(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, inn
         let exists = |n: &str| s.sources.iter().any(|x| x.name == n);
         let mic = match &s.preferred_mic {
             Some(p) if exists(p) => p.clone(),
+            _ if s.default_source==VIRTUAL_MIC && exists(&s.mic_name)=>s.mic_name.clone(),
             _ if exists(&s.default_source) => s.default_source.clone(),
             _ => s.sources.first().map(|x| x.name.clone()).unwrap_or_default(),
         };
@@ -884,8 +925,12 @@ fn reconcile_routing(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, in
         (active, list)
     };
     let mut taps=std::mem::take(&mut inner.borrow_mut().taps);
+    let old:Vec<_>=taps.keys().copied().collect();
     let s=shared.lock().unwrap();
     taps.retain(|id,(key,m)|active&&s.streams.get(id).is_some_and(|e|e.sink==m.sink&&e.app_key==*key&&s.shared_apps.contains(key))&&!matches!(m.stream.borrow().get_state(),StreamState::Failed|StreamState::Terminated));
+    for id in old.into_iter().filter(|id|!taps.contains_key(id)){
+        for kind in [-1,-2]{crate::tab_audio::TAB_AUDIO.drop_source((0,kind,id));}
+    }
     for e in s.streams.values().filter(|e|active&&s.shared_apps.contains(&e.app_key)&&(e.sink==share_idx||Some(e.sink)==send_only_idx)){
         if taps.contains_key(&e.index){continue}
         if let Some((device,_))=inner.borrow().sinks.get(&e.sink){
@@ -1016,6 +1061,7 @@ fn reconcile_vmic(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, inner
         let mut i=inner.borrow_mut();
         if i.voice.as_ref().is_some_and(|(name,m)|*name!=mic||matches!(m.stream.borrow().get_state(),StreamState::Failed|StreamState::Terminated)){
             i.voice=None;
+            crate::tab_audio::TAB_AUDIO.drop_source((0,-3,u32::MAX));
         }
         if i.voice.is_none()&&!mic.is_empty(){
             if let Some(stream)=tap(ctx,&mic,u32::MAX,false){
@@ -1030,8 +1076,10 @@ fn reconcile_vmic(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, inner
     }
     reconcile_routing(ctx, shared, inner);
     let mut s = shared.lock().unwrap();
-    s.vmic.active = true;
-    s.vmic.error = None;
+    s.vmic.active = s.endpoint.is_some();
+    s.vmic.error = if inner.borrow().taps.values().any(|(_,m)|m.stream.borrow().get_state()==StreamState::Failed){
+        Some("A per-app monitor failed. Check PipeWire or PulseAudio and reconnect audio.".into())
+    }else{None};
 }
 
 fn shutdown(ml: &mut Mainloop, ctx: &Rc<RefCell<Context>>, inner: &Rc<RefCell<Inner>>, shared: &Arc<Mutex<Shared>>) {

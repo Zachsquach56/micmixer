@@ -1543,6 +1543,24 @@ impl eframe::App for MixerApp {
             ui.add_space(2.0);
             if self.page == Page::Diagnostics {
                 listen::panel(ui,vmic.enabled);
+                ui.collapsing("Audio recovery and default input",|ui|{
+                    ui.label("Reconnect interrupts audio briefly. Re-select the input in your recording app if necessary.");
+                    if ui.button("Reconnect audio").clicked(){
+                        levels::MONITOR.store(false,std::sync::atomic::Ordering::Relaxed);
+                        tab_audio::TAB_AUDIO.reset();
+                        self.send(Cmd::Repair);
+                    }
+                    #[cfg(target_os="linux")]{
+                        let s=self.shared.lock().unwrap();
+                        let selected=s.default_source=="micmixer_mic";
+                        ui.label(if selected{"MicMixer is the default input"}else{"Another device is the default input"});
+                        if ui.add_enabled(!selected&&vmic.active,egui::Button::new("Set MicMixer as system default")).clicked(){self.send(Cmd::DefaultInput(false));}
+                        if ui.add_enabled(s.previous_default.is_some(),egui::Button::new("Restore previous default")).clicked(){self.send(Cmd::DefaultInput(true));}
+                        ui.small("This changes the system input. Restore it before exiting this session.");
+                    }
+                    #[cfg(windows)]
+                    if ui.button("Open Windows recording devices").clicked(){let _=std::process::Command::new("control.exe").arg("mmsys.cpl,,1").spawn();}
+                });
                 self.diagnostics.show(ui, &self.shared, &self.bridge);
                 return;
             }

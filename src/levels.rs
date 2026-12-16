@@ -153,6 +153,13 @@ pub fn process(out: &mut [f32]) {
     }
     peak("@master", high);
 }
+pub fn signal() -> bool {
+    BUS.lock()
+        .unwrap()
+        .peaks
+        .get("@master")
+        .is_some_and(|(p, t)| *p > 0.001 && t.elapsed().as_millis() < 500)
+}
 pub fn master(ui: &mut eframe::egui::Ui) {
     row(ui, "@master", "Output");
     ui.horizontal_wrapped(|ui|{

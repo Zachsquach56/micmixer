@@ -71,6 +71,9 @@ pub struct VmicStatus {
 
 #[derive(Default)]
 pub struct Shared {
+    pub readers:Option<u32>,
+    pub endpoint:Option<u32>,
+    pub previous_default:Option<String>,
     /// Last time the UI drew a frame. When it's stale the window is minimized/hidden, and the
     /// backends stop the level meters to save CPU.
     pub ui_seen: Option<std::time::Instant>,
@@ -113,6 +116,9 @@ pub enum Cmd {
     DesktopMixVolume(f32),
     /// Changes are picked up from `Shared` (preferred_mic / vmic.enabled); this just wakes reconciliation.
     Reconcile,
+    Repair,
+    #[cfg(target_os="linux")]
+    DefaultInput(bool),
     Shutdown,
 }
 

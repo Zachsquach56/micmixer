@@ -150,6 +150,7 @@ impl Bridge {
     /// Tick/untick a tab for the virtual mic.
     /// `hear` = false: "send only" (muted in the browser, still sent to the call).
     pub fn set_tab_shared(&self, conn: u32, tab: i64, on: bool, hear: bool) {
+        if !on{crate::tab_audio::TAB_AUDIO.stop_tab(conn,tab);}
         let hear = hear || !on;
         crate::clog!("tab {tab}: send {}{}", if on { "on" } else { "off" }, if on && !hear { " (send only)" } else { "" });
         self.tab_mut(conn, tab, |t| {
@@ -273,6 +274,9 @@ impl Bridge {
                             e.name = if m.browser.is_empty() { "Browser".into() } else { m.browser };
                             e.focus=m.capabilities.iter().any(|s|s=="focus")||m.version=="0.8.1";
                             e.version = m.version;
+                            for t in e.tabs.iter().filter(|t|t.shared){
+                                if !m.tabs.iter().any(|n|n.id==t.id&&n.shared){crate::tab_audio::TAB_AUDIO.stop_tab(id,t.id);}
+                            }
                             e.tabs = m.tabs;
                             for t in &mut e.tabs {
                                 t.volume = (t.volume * 100.0).clamp(0.0, 100.0);

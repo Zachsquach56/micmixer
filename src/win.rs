@@ -269,6 +269,10 @@ pub fn run(shared: Arc<Mutex<Shared>>, rx: Receiver<Cmd>, repaint: impl Fn() + C
                             }
                         }
                         Cmd::DesktopMixVolume(pct) => mixer.set_apps_gain(pct / 100.0),
+                        Cmd::Repair=>{
+                            mixer.stop();
+                            last_devices=Instant::now()-Duration::from_secs(60);
+                        }
                         Cmd::Reconcile => last_devices = Instant::now() - Duration::from_secs(60),
                         Cmd::Shutdown => {}
                     }
@@ -282,6 +286,7 @@ pub fn run(shared: Arc<Mutex<Shared>>, rx: Receiver<Cmd>, repaint: impl Fn() + C
             last_devices = Instant::now();
             managers.clear();
             cable_input = None;
+            shared.lock().unwrap().readers=None;
             unsafe {
                 if let Ok(coll) = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) {
                     for i in 0..coll.GetCount().unwrap_or(0) {
@@ -300,6 +305,14 @@ pub fn run(shared: Arc<Mutex<Shared>>, rx: Receiver<Cmd>, repaint: impl Fn() + C
                         let Ok(dev) = coll.Item(i) else { continue };
                         let name = friendly_name(&dev);
                         if is_cable_output(&name) {
+                            if let Ok(manager)=dev.Activate::<IAudioSessionManager2>(CLSCTX_ALL,None){
+                                if let Ok(list)=manager.GetSessionEnumerator(){
+                                    if let Ok(n)=list.GetCount(){
+                                        let count=(0..n).filter(|&j|list.GetSession(j).and_then(|c|c.GetState()).is_ok_and(|st|st==AudioSessionStateActive)).count();
+                                        shared.lock().unwrap().readers=Some(count as u32);
+                                    }
+                                }
+                            }
                             continue;
                         }
                         sources.push((device_id(&dev), name));
@@ -956,7 +969,7 @@ fn mixer_thread(sh: &MixerShared) -> Result<(), String> {
 
         // Render the mix into the cable.
         unsafe {
-            let padding = render_client.GetCurrentPadding().unwrap_or(buffer_frames);
+            let padding = render_client.GetCurrentPadding().map_err(|e|e.to_string())?;
             if padding < target_fill {
                 let frames = target_fill - padding;
                 if let Ok(ptr) = render.GetBuffer(frames) {

@@ -76,6 +76,7 @@ pub struct Dashboard {
     current: Sample,
     percent: Option<f64>,
     copied: Option<Instant>,
+    baseline: Option<(Instant, Sample)>,
 }
 
 fn cpu(before: Option<f64>, after: Option<f64>, elapsed: f64) -> Option<f64> {
@@ -97,6 +98,7 @@ impl Dashboard {
             current: sample(),
             percent: None,
             copied: None,
+            baseline: None,
         }
     }
     pub fn frame(&mut self) {
@@ -145,6 +147,7 @@ impl Dashboard {
             };
             (server, mic, state, s.vmic.error.clone(), s.streams.len())
         };
+        let readers = shared.lock().unwrap().readers;
         let versions = bridge.versions();
         let uptime = self.start.elapsed().as_secs();
         let version = format!(
@@ -162,6 +165,19 @@ impl Dashboard {
             ("Audio server", backend),
             ("Physical microphone", mic.to_owned()),
             ("Virtual microphone", vmic.to_owned()),
+            (
+                "Output signal",
+                if crate::levels::signal() {
+                    "Present"
+                } else {
+                    "Quiet"
+                }
+                .to_string(),
+            ),
+            (
+                "Active capture sessions",
+                readers.map_or_else(|| "Unknown".into(), |v| v.to_string()),
+            ),
             ("App streams", streams.to_string()),
             ("Browser connections", versions.len().to_string()),
         ];
@@ -193,7 +209,7 @@ impl Dashboard {
         egui::ScrollArea::vertical().show(ui,|ui|{
             ui.heading("Diagnostics");
             ui.weak(&version);
-            for (section,rows) in [("Audio and browser integration",&audio),("Performance",&perf)]{
+            for (section,rows) in [("Audio and browser integration",audio.as_slice()),("Performance",perf.as_slice())]{
                 ui.add_space(8.);
                 ui.strong(section);
                 egui::Grid::new(section).spacing([25.,5.]).show(ui,|ui|{
@@ -206,10 +222,19 @@ impl Dashboard {
                 if section=="Audio and browser integration"{
                     if let Some(e)=error.as_ref(){ui.colored_label(egui::Color32::LIGHT_RED,e);}
                     if !versions.is_empty(){ui.weak(format!("Extension versions  {}",versions.join(", ")));}
-                    if vmic=="Active"{ui.weak("Active means routing is running. Check the input in your recording app.");}
+                    if vmic=="Active"{ui.weak("Sessions include test recording. A connected app may still receive silence.");}
                 }
             }
             ui.weak("CPU is sampled every two seconds. 100% represents one logical core.");
+            if ui.button("Start or reset performance sample").clicked(){self.baseline=Some((Instant::now(),sample()));}
+            if let Some((since,before))=&self.baseline{
+                if let Some(elapsed)=self.last.checked_duration_since(*since){
+                    if let Some(mean)=cpu(before.cpu_seconds,self.current.cpu_seconds,elapsed.as_secs_f64()){
+                        let line=format!("{} s average CPU {:.1}% · initial memory {}",elapsed.as_secs(),mean,memory(before.resident));
+                        ui.label(&line);report.push_str(&line);report.push('\n');
+                    }
+                }
+            }
             ui.separator();
             if ui.button("Copy diagnostic summary").clicked(){
                 ui.ctx().copy_text(report);
