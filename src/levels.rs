@@ -32,14 +32,23 @@ pub fn get(key: &str) -> Level {
         .values
         .get(key)
         .copied()
-        .unwrap_or_default()
+        .unwrap_or_else(|| {
+            if key == "@master" {
+                Level {
+                    pct: 100.,
+                    muted: false,
+                }
+            } else {
+                Level::default()
+            }
+        })
 }
 pub fn gain(key: &str) -> f32 {
     let v = get(key);
     if v.muted {
         0.
     } else {
-        v.pct.clamp(0., 100.) / 100.
+        v.pct.clamp(0., 150.) / 100.
     }
 }
 pub fn peak(key: &str, p: f32) {
@@ -65,11 +74,36 @@ pub fn row(ui: &mut eframe::egui::Ui, key: &str, label: &str) -> Option<Level> {
         ui.label(label);
         crate::meter(ui, peak, 55., v.muted);
         ui.add(
-            egui::Slider::new(&mut v.pct, 0.0..=100.0)
+            egui::Slider::new(&mut v.pct, 0.0..=old.pct.max(100.))
                 .suffix("%")
                 .integer(),
         );
-        ui.checkbox(&mut v.muted, if label=="Hear"{"Mute local"}else{"Mute send"});
+        if v.pct > 100. {
+            v.pct = (v.pct / 10.).floor() * 10.;
+        }
+        if old.pct < 150. {
+            let next = old.pct.max(100.) + 10.;
+            ui.menu_button("+10", |ui| {
+                ui.label(format!(
+                    "Boost {label} to {next:.0}%? Loud audio can distort and damage hearing."
+                ));
+                if ui.button("Confirm boost").clicked() {
+                    v.pct = next;
+                    ui.close()
+                }
+            });
+        }
+        if old.pct > 100. && ui.button("−10").clicked() {
+            v.pct = (old.pct - 10.).max(100.);
+        }
+        ui.checkbox(
+            &mut v.muted,
+            if label == "Hear" {
+                "Mute local"
+            } else {
+                "Mute send"
+            },
+        );
     });
     if v == old {
         return None;
@@ -89,4 +123,60 @@ fn separate_sends() {
     );
     assert_eq!(gain("second"), 0.);
     assert_eq!(gain("first"), 0.5);
+}
+
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+pub static MONITOR: AtomicBool = AtomicBool::new(false);
+static LIMIT: AtomicBool = AtomicBool::new(true);
+static OVER: AtomicBool = AtomicBool::new(false);
+fn ceiling(x: f32, on: bool) -> f32 {
+    if !x.is_finite() {
+        return 0.;
+    }
+    if on && x.abs() > 0.9 {
+        x.signum() * (0.9 + 0.1 * ((x.abs() - 0.9) / 0.1).tanh())
+    } else {
+        x.clamp(-1., 1.)
+    }
+}
+pub fn process(out: &mut [f32]) {
+    let g = gain("@master");
+    let limit = LIMIT.load(Relaxed);
+    let mut high = 0f32;
+    for x in out {
+        let v = *x * g;
+        if v.abs() >= 1. {
+            OVER.store(true, Relaxed)
+        }
+        *x = ceiling(v, limit);
+        high = high.max(x.abs());
+    }
+    peak("@master", high);
+}
+pub fn master(ui: &mut eframe::egui::Ui) {
+    row(ui, "@master", "Output");
+    ui.horizontal_wrapped(|ui|{
+ if OVER.load(Relaxed)&&ui.button("Peak ≥ 100% · clear").clicked(){OVER.store(false,Relaxed)}
+ if LIMIT.load(Relaxed){
+ ui.menu_button("Limiter on",|ui|{
+ ui.label("Disabling soft limiting can cause harsh clipping and loud peaks. Lower your volume first.");
+ if ui.button("Disable limiter").clicked(){LIMIT.store(false,Relaxed);ui.close();}
+ });
+ }else if ui.button("Limiter off · enable").clicked(){LIMIT.store(true,Relaxed)}
+ if MONITOR.load(Relaxed){
+ if ui.button("Stop monitoring").clicked(){MONITOR.store(false,Relaxed)}
+ }else{
+ ui.menu_button("Monitor output",|ui|{
+ ui.label("Use headphones. Speakers may cause loud feedback. Check the default playback device first. You will hear the outgoing mix including your mic at 25%.");
+ if ui.button("Start headphone monitoring").clicked(){MONITOR.store(true,Relaxed);ui.close();}
+ });
+ }
+ });
+}
+#[test]
+fn limiter_bounds() {
+    assert_eq!(ceiling(0.7, true), 0.7);
+    assert!(ceiling(1., true) < 1.);
+    assert_eq!(ceiling(-2., false), -1.);
+    assert_eq!(ceiling(f32::NAN, true), 0.);
 }

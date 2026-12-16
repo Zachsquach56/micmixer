@@ -29,7 +29,7 @@ const TAG: &str = "micmixer";
 const MIX_SINK: &str = "micmixer_mix";
 const VIRTUAL_MIC: &str = "micmixer_mic";
 const DESKTOP_LOOP_NAME: &str = "micmixer_desktop_loop";
-const MIC_LOOP_NAME: &str = "micmixer_mic_loop";
+
 const SHARE_SINK: &str = "micmixer_share";
 /// "Send only" apps: goes to the mix (the call) but not to your speakers/headphones.
 const SEND_ONLY_SINK: &str = "micmixer_sendonly";
@@ -113,6 +113,7 @@ struct VmicMods {
 
 #[derive(Default)]
 struct Inner {
+    voice:Option<(String,Meter)>,
     taps: HashMap<u32,(String,Meter)>,
     /// sink index -> (monitor source name, monitor source index)
     sinks: HashMap<u32, (String, u32)>,
@@ -342,13 +343,26 @@ fn feed_tabs(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, inner: &Rc
     let speakers=real_default_sink(shared,inner).map(|x|x.1);
     let mut inn = inner.borrow_mut();
     if !active {
+        inn.voice=None;
         inn.taps.clear();
         for (_, mut st) in inn.tab_streams.drain() {
             let _ = st.disconnect();
         }
         return;
     }
-    let keys = TAB_AUDIO.keys().into_iter().filter(|k|k.1>=0||inn.taps.get(&k.2).is_some_and(|(_,m)| k.1 == -1||Some(&m.sink)==inn.sink_names.get(SHARE_SINK))).collect::<Vec<_>>();
+    let preview=crate::levels::MONITOR.load(std::sync::atomic::Ordering::Relaxed);
+    let master=(0,-4,0);
+    let mut keys=vec![master];
+    if preview&&speakers.is_some(){keys.push((0,-5,0));}
+    let mut sends=Vec::new();
+    for k in TAB_AUDIO.keys(){
+        if k.1>=0 {sends.push((k,None));}
+        else if k.1 == -3 && inn.voice.is_some(){sends.push((k,Some("@mic".to_owned())));}
+        else if let Some((name,m))=inn.taps.get(&k.2){
+            if k.1== -1{sends.push((k,Some(name.clone())));}
+            if k.1== -2&&Some(&m.sink)==inn.sink_names.get(SHARE_SINK){keys.push(k);}
+        }
+    }
     inn.tab_streams.retain(|k, st| {
         let keep = keys.contains(k) && !matches!(st.get_state(), StreamState::Failed | StreamState::Terminated);
         if !keep {
@@ -357,7 +371,7 @@ fn feed_tabs(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, inner: &Rc
         keep
     });
     for key in keys {
-        let local=key.1== -2;
+        let local=key!=master;
         let dest=if local{let Some(name)=speakers.as_deref() else{continue};name}else{MIX_SINK};
         if !inn.tab_streams.contains_key(&key) {
             let spec = Spec { format: Format::S16le, channels: 2, rate: RATE };
@@ -369,14 +383,13 @@ fn feed_tabs(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, inner: &Rc
             else {
                 continue;
             };
-            // The browser delivers ~85 ms chunks with some jitter: keep up to ~300 ms queued and
-            // start after 150 ms so playback never runs dry between chunks (dry = audible clicks).
+            // Keep the final render queue short for headphone monitoring.
             let bytes_per_ms = RATE / 1000 * 4;
             let attr = BufferAttr {
                 maxlength: u32::MAX,
-                tlength: bytes_per_ms * 300,
-                prebuf: bytes_per_ms * 150,
-                minreq: u32::MAX,
+                tlength: bytes_per_ms * 80,
+                prebuf: bytes_per_ms * 40,
+                minreq: bytes_per_ms*10,
                 fragsize: u32::MAX,
             };
             if st.connect_playback(Some(dest), Some(&attr), StreamFlags::ADJUST_LATENCY, None, None).is_ok() {
@@ -390,24 +403,38 @@ fn feed_tabs(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, inner: &Rc
             continue;
         }
         let Some(writable) = st.writable_size() else { continue };
-        let samples = TAB_AUDIO.take(key, writable / 2);
-        if samples.is_empty() {
-            continue;
-        }
-        let gain=if local{
-            let name=format!("hear:{}",app.unwrap());
-            let g=crate::levels::gain(&name);
-            crate::levels::peak(&name,samples.iter().map(|x|x.unsigned_abs()).max().unwrap_or(0) as f32*g/32768.);
-            g
-        }else if let Some(app)=app {
-            let g=gain*crate::levels::gain(&app);
-            crate::levels::peak(&app,samples.iter().map(|x|x.unsigned_abs()).max().unwrap_or(0) as f32*g/32768.);
-            g
-        }else{crate::tab_audio::tab_gain(key,gain,samples.iter())};
-        let bytes: Vec<u8> = samples
-            .iter()
-            .flat_map(|s| ((*s as f32 * gain).clamp(-32768.0, 32767.0) as i16).to_le_bytes())
-            .collect();
+        let n=(writable/2).min(7680)&!1;
+        if n==0{continue}
+        let bytes:Vec<u8>=if key==master{
+            let mut out=vec![0f32;n];
+            for (source,app) in &sends{
+                let samples=TAB_AUDIO.take(*source,n);
+                let g=match app.as_deref(){
+                    Some("@mic")=>1.,
+                    Some(name)=>{
+                        let g=gain*crate::levels::gain(name);
+                        crate::levels::peak(name,samples.iter().map(|x|x.unsigned_abs()).max().unwrap_or(0) as f32*g/32768.);
+                        g
+                    }
+                    None=>crate::tab_audio::tab_gain(*source,gain,samples.iter())
+                };
+                for (x,v) in out.iter_mut().zip(samples){*x+=v as f32*g/32768.;}
+            }
+            crate::levels::process(&mut out);
+            let bytes:Vec<_>=out.iter().flat_map(|v|((v*32767.) as i16).to_le_bytes()).collect();
+            if preview&&speakers.is_some(){TAB_AUDIO.push((0,-5,0),&bytes);}
+            bytes
+        }else{
+            let samples=TAB_AUDIO.take(key,n);
+            if samples.is_empty(){continue}
+            let g=if key.1== -5{0.25}else{
+                let name=format!("hear:{}",app.unwrap());
+                let g=crate::levels::gain(&name);
+                crate::levels::peak(&name,samples.iter().map(|x|x.unsigned_abs()).max().unwrap_or(0) as f32*g/32768.);
+                g
+            };
+            samples.iter().flat_map(|s|((*s as f32*g) as i16).to_le_bytes()).collect()
+        };
         let _ = st.write(&bytes, None, 0, SeekMode::Relative);
     }
 }
@@ -928,7 +955,7 @@ fn reconcile_vmic(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, inner
             i.mods.send_only_loop.is_some(),
         )
     };
-    let (has_mix, has_share, has_remap, mic_loop, _has_desk, _hear_loop, has_so_sink, _has_so_loop) = mods;
+    let (has_mix, has_share, has_remap, _mic_loop, _has_desk, _hear_loop, has_so_sink, _has_so_loop) = mods;
 
     if !has_mix {
         load_module(
@@ -984,24 +1011,17 @@ fn reconcile_vmic(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, inner
         return;
     }
 
-    let loop_args = |src: &str, sink: &str, name: &str| {
-        format!("source={src} sink={sink} latency_msec=20 sink_input_properties=media.name={name}")
-    };
-    // Mic -> mix (follows the chosen mic).
-    match &mic_loop {
-        Some((idx, src)) if *src != mic => {
-            let idx = *idx;
-            inner.borrow_mut().mods.mic_loop = None;
-            unload_module(ctx, inner, flags, idx);
-            return;
+    // Capture the selected mic into the same render block as media, before limiting.
+    {
+        let mut i=inner.borrow_mut();
+        if i.voice.as_ref().is_some_and(|(name,m)|*name!=mic||matches!(m.stream.borrow().get_state(),StreamState::Failed|StreamState::Terminated)){
+            i.voice=None;
         }
-        None if !mic.is_empty() => {
-            let m2 = mic.clone();
-            let args = loop_args(&mic, MIX_SINK, MIC_LOOP_NAME);
-            load_module(ctx, inner, shared, flags, "module-loopback", args, move |m, i| m.mic_loop = Some((i, m2.clone())));
-            return;
+        if i.voice.is_none()&&!mic.is_empty(){
+            if let Some(stream)=tap(ctx,&mic,u32::MAX,false){
+                i.voice=Some((mic,Meter{stream,sink:0,corked:false}));
+            }
         }
-        _ => {}
     }
     // Separate each sender before applying its send level.
     {
@@ -1048,7 +1068,7 @@ fn tap(ctx:&Rc<RefCell<Context>>,device:&str,id:u32,hear:bool)->Option<Rc<RefCel
     let mut props=Proplist::new()?;
     props.set_str(properties::APPLICATION_ID,"io.github.micmixer").ok()?;
     let mut st=Stream::new_with_proplist(&mut ctx.borrow_mut(),"micmixer_send",&spec,None,&mut props)?;
-    st.set_monitor_stream(id).ok()?;
+    if id!=u32::MAX{st.set_monitor_stream(id).ok()?;}
     let stream=Rc::new(RefCell::new(st));
     let weak=Rc::downgrade(&stream);
     stream.borrow_mut().set_read_callback(Some(Box::new(move |_|{
@@ -1057,7 +1077,7 @@ fn tap(ctx:&Rc<RefCell<Context>>,device:&str,id:u32,hear:bool)->Option<Rc<RefCel
         loop{
             match s.peek(){
                 Ok(PeekResult::Data(d))=>{
-                    crate::tab_audio::TAB_AUDIO.push((0,-1,id),d);
+                    crate::tab_audio::TAB_AUDIO.push((0,if id==u32::MAX{-3}else{-1},id),d);
                     if hear{crate::tab_audio::TAB_AUDIO.push((0,-2,id),d);}
                 },
                 Ok(PeekResult::Hole(_))=>{},

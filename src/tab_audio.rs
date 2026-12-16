@@ -76,6 +76,8 @@ impl TabAudio {
         }
     }
 
+    pub fn reset(&self){self.sources.lock().unwrap().clear();}
+
     pub fn clear_connection(&self, conn: u32) {
         self.sources.lock().unwrap().retain(|k, _| k.0 != conn);
     }

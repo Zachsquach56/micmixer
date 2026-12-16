@@ -890,6 +890,7 @@ fn mixer_thread(sh: &MixerShared) -> Result<(), String> {
     let target_fill = (RATE / 1000 * 40).min(buffer_frames); // keep ~40 ms queued
     let mut mic_peak = 0.0f32;
     let cable_now = cfg0.cable.clone();
+    let mut preview:Option<(IAudioClient,IAudioRenderClient,u32)>=None;
 
     while !sh.stop.load(Ordering::SeqCst) {
         let cfg = sh.config.lock().unwrap().clone();
@@ -979,9 +980,26 @@ fn mixer_thread(sh: &MixerShared) -> Result<(), String> {
                         let m = mic.as_mut().map(|(_, s)| s.take()).unwrap_or(0.0) * cfg.mic_gain;
                         peak = peak.max(m.abs());
                         let x = m + t;
-                        // Soft limit so boosted audio doesn't hard-clip.
-                        *o = if x.abs() <= 0.9 { x } else { x.signum() * (0.9 + 0.1 * ((x.abs() - 0.9) / 0.1).tanh()) };
+                        *o=x;
                     }
+                    crate::levels::process(out);
+                    if crate::levels::MONITOR.load(Ordering::Relaxed){
+                        if preview.is_none(){
+                            preview=open_preview(&enumerator).ok();
+                        }
+                        if let Some((client,writer,size))=&preview{
+                            if let Ok(used)=client.GetCurrentPadding(){
+                                if size.saturating_sub(used)>=frames {
+                                    if let Ok(p)=writer.GetBuffer(frames){
+                                        for (dst,src) in std::slice::from_raw_parts_mut(p as *mut f32,out.len()).iter_mut().zip(out.iter()){
+                                            *dst=*src*0.25;
+                                        }
+                                        let _=writer.ReleaseBuffer(frames,0);
+                                    }
+                                }
+                            }else{preview=None;}
+                        }else{crate::levels::MONITOR.store(false,Ordering::Relaxed);}
+                    }else{preview=None;}
                     let _ = render.ReleaseBuffer(frames, 0);
                     mic_peak = peak;
                 }
@@ -1020,4 +1038,17 @@ pub fn read_output(mut accept:impl FnMut(&[u8])->bool)->Result<(),String>{
  }
  Err("CABLE Output unavailable".into())
  }
+}
+
+fn open_preview(e:&IMMDeviceEnumerator)->windows_core::Result<(IAudioClient,IAudioRenderClient,u32)>{
+    unsafe{
+        let device=e.GetDefaultAudioEndpoint(eRender,eMultimedia)?;
+        if is_cable_input(&friendly_name(&device)){return Err(E_FAIL.into())}
+        let client:IAudioClient=device.Activate(CLSCTX_ALL,None)?;
+        client.Initialize(AUDCLNT_SHAREMODE_SHARED,STREAMFLAGS_AUTOCONVERTPCM|STREAMFLAGS_SRC_DEFAULT_QUALITY,BUFFER_HNS,0,&float_format(),None)?;
+        let writer=client.GetService::<IAudioRenderClient>()?;
+        let size=client.GetBufferSize()?;
+        client.Start()?;
+        Ok((client,writer,size))
+    }
 }

@@ -452,6 +452,10 @@ impl MixerApp {
         if !changed || (v - value).abs() < 0.5 {
             return SliderResult::None;
         }
+        if v>100. && v>value && max_volume>100.{
+            return SliderResult::WantsBoost{hold_at:value,ask:((value.max(100.)/10.).floor()*10.+10.).min(max_volume)};
+        }
+        if v>100. {v=(v/10.).floor()*10.;}
         if v > approved + 0.5 {
             return SliderResult::WantsBoost { hold_at: approved, ask: (approved + BOOST_STEP).min(max_volume) };
         }
@@ -1651,6 +1655,8 @@ impl eframe::App for MixerApp {
                         clog!("virtual mic turned {}", if on { "on" } else { "off" });
                         if !on {
                             self.bridge.share_none();
+                            levels::MONITOR.store(false,std::sync::atomic::Ordering::Relaxed);
+                            tab_audio::TAB_AUDIO.reset();
                         }
                         if let Some(c) = &mut self.crash {
                             c.safe_start = false;
@@ -1686,6 +1692,7 @@ impl eframe::App for MixerApp {
                     }
                 }
                 if vmic.enabled && vmic.active {
+                    levels::master(ui);
                     if let Some(_d) = vmic.desktop_stream {
                         let dv = vmic.desktop_volume;
                         if self.desk_approved < approved_for(dv) {
@@ -1811,7 +1818,8 @@ impl eframe::App for MixerApp {
                             #[cfg(not(windows))]
                             if send && vmic_on {ui.small("Source").on_hover_text("System volume feeds both Hear and Send. Adjust those separately below.");}
                             let t = Target::App(key.clone());
-                            let r = app.volume_slider(ui, &t, vol, row_slider_w);
+                            let width=if cfg!(target_os="linux") && send && vmic_on {(row_slider_w-40.).max(60.)}else{row_slider_w};
+                            let r = app.volume_slider(ui, &t, vol, width);
                             app.handle_slider(t, &name, vol, r);
                             pct_label(ui, vol);
                             // Play/pause through the system media controls, if this app supports them.
