@@ -440,6 +440,7 @@ pub fn run(shared: Arc<Mutex<Shared>>, rx: Receiver<Cmd>, repaint: impl Fn() + C
             }
         }
         let mut streams = HashMap::new();
+        let mut app_keys=HashMap::new();
         let mut pids_to_share: Vec<u32> = vec![];
         unsafe {
             for s in sessions.values() {
@@ -450,6 +451,7 @@ pub fn run(shared: Arc<Mutex<Shared>>, rx: Receiver<Cmd>, repaint: impl Fn() + C
                 let browser = crate::is_browser(&key) || crate::is_browser(&binary);
                 if vmic_on && s.pid != 0 && !browser && shared_apps.contains(&key) && !pids_to_share.contains(&s.pid) {
                     pids_to_share.push(s.pid);
+                    app_keys.insert(s.pid,key.clone());
                 }
                 let (volume, muted, active) = s.state;
                 // No meters while the window is hidden: nobody sees them.
@@ -507,7 +509,7 @@ pub fn run(shared: Arc<Mutex<Shared>>, rx: Receiver<Cmd>, repaint: impl Fn() + C
             cable: cable_input.clone().unwrap_or_default(),
             mic: mic_id,
             mic_gain: if mic_muted { 0.0 } else { mic_boost },
-            pids: pids_to_share,
+            pids: pids_to_share, app_keys,
         });
         let status = mixer.status();
 
@@ -554,6 +556,7 @@ struct MixerConfig {
     mic: Option<String>,
     mic_gain: f32,
     pids: Vec<u32>,
+    app_keys: HashMap<u32,String>,
 }
 
 #[derive(Clone, Default)]
@@ -961,11 +964,21 @@ fn mixer_thread(sh: &MixerShared) -> Result<(), String> {
                     let mut tabs = vec![0.0f32; out.len()];
                     crate::tab_audio::TAB_AUDIO.mix_into(&mut tabs, apps_gain);
                     let mut peak = 0.0f32;
+                    for (pid,source) in apps.iter_mut(){
+                        let Some(key)=cfg.app_keys.get(pid) else{continue};
+                        let gain=crate::levels::gain(key)*apps_gain;
+                        let mut high=0f32;
+                        for sample in &mut tabs{
+                            let a=source.take()*gain;
+                            high=high.max(a.abs());
+                            *sample+=a;
+                        }
+                        crate::levels::peak(key,high);
+                    }
                     for (o, t) in out.iter_mut().zip(tabs) {
                         let m = mic.as_mut().map(|(_, s)| s.take()).unwrap_or(0.0) * cfg.mic_gain;
                         peak = peak.max(m.abs());
-                        let a: f32 = apps.values_mut().map(|s| s.take()).sum::<f32>() * apps_gain;
-                        let x = m + a + t;
+                        let x = m + t;
                         // Soft limit so boosted audio doesn't hard-clip.
                         *o = if x.abs() <= 0.9 { x } else { x.signum() * (0.9 + 0.1 * ((x.abs() - 0.9) / 0.1).tanh()) };
                     }

@@ -13,6 +13,7 @@ mod model;
 mod rebrand;
 mod tab_audio;
 mod listen;
+mod levels;
 mod updater;
 mod developer;
 mod diagnostics;
@@ -55,6 +56,8 @@ extern "C" fn on_signal(_: libc::c_int) {
 
 #[derive(Serialize, Deserialize, Default)]
 struct Settings {
+    #[serde(default)]
+    sends: std::collections::HashMap<String,levels::Level>,
     virtual_mic: bool,
     preferred_mic: Option<String>,
     /// Apps (by lower-case name) that are sent into the virtual mic.
@@ -250,6 +253,7 @@ impl MixerApp {
             settings.installed_at = Some(unix_now());
             save_settings(&settings);
         }
+        levels::init(settings.sends.clone());
         let shared = Arc::new(Mutex::new(Shared::default()));
         {
             let mut s = shared.lock().unwrap();
@@ -1804,6 +1808,8 @@ impl eframe::App for MixerApp {
                                 name.clone()
                             });
                             meter(ui, level, meter_w, muted);
+                            #[cfg(not(windows))]
+                            if send && vmic_on {ui.small("Source").on_hover_text("System volume feeds both Hear and Send. Adjust those separately below.");}
                             let t = Target::App(key.clone());
                             let r = app.volume_slider(ui, &t, vol, row_slider_w);
                             app.handle_slider(t, &name, vol, r);
@@ -1850,6 +1856,20 @@ impl eframe::App for MixerApp {
                                 }
                             }
                         });
+                        if vmic_on && app.settings.shared_apps.contains(key) {
+                            #[cfg(not(windows))]
+                            if !app.settings.send_only_apps.contains(key){
+                                let local=format!("hear:{key}");
+                                if let Some(value)=levels::row(ui,&local,"Hear"){
+                                    app.settings.sends.insert(local,value);
+                                    save_settings(&app.settings);
+                                }
+                            }
+                            if let Some(value)=levels::row(ui,key,"Send"){
+                                app.settings.sends.insert(key.clone(),value);
+                                save_settings(&app.settings);
+                            }
+                        }
                         if browser && !WHOLE_BROWSER_SEND_BLOCKED && vmic_on && app.settings.shared_apps.contains(key) {
                             ui.horizontal(|ui| {
                                 ui.add_space(2.0 * COL_W + 2.0 * ui.spacing().item_spacing.x);

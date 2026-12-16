@@ -48,7 +48,7 @@ impl TabAudio {
     #[cfg_attr(windows, allow(dead_code))]
     pub fn keys(&self) -> Vec<Key> {
         let mut map = self.sources.lock().unwrap();
-        map.retain(|_, s| s.last.elapsed() < STALE || !s.samples.is_empty());
+        map.retain(|_, s| s.last.elapsed() < STALE);
         map.keys().copied().collect()
     }
 
@@ -66,7 +66,7 @@ impl TabAudio {
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn mix_into(&self, out: &mut [f32], gain: f32) {
         let mut map = self.sources.lock().unwrap();
-        map.retain(|_, s| s.last.elapsed() < STALE || !s.samples.is_empty());
+        map.retain(|_, s| s.last.elapsed() < STALE);
         for src in map.values_mut() {
             let n = out.len().min(src.samples.len()) & !1;
             for (o, s) in out.iter_mut().zip(src.samples.drain(..n)) {

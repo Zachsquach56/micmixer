@@ -33,8 +33,8 @@ const MIC_LOOP_NAME: &str = "micmixer_mic_loop";
 const SHARE_SINK: &str = "micmixer_share";
 /// "Send only" apps: goes to the mix (the call) but not to your speakers/headphones.
 const SEND_ONLY_SINK: &str = "micmixer_sendonly";
-const SEND_ONLY_LOOP_NAME: &str = "micmixer_sendonly_loop";
-const HEAR_LOOP_NAME: &str = "micmixer_hear_loop";
+
+
 
 pub fn pct_of(cv: &ChannelVolumes) -> f32 {
     cv.avg().0 as f32 * 100.0 / Volume::NORMAL.0 as f32
@@ -113,6 +113,7 @@ struct VmicMods {
 
 #[derive(Default)]
 struct Inner {
+    taps: HashMap<u32,(String,Meter)>,
     /// sink index -> (monitor source name, monitor source index)
     sinks: HashMap<u32, (String, u32)>,
     sink_names: HashMap<String, u32>,
@@ -338,14 +339,16 @@ fn feed_tabs(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, inner: &Rc
         let s = shared.lock().unwrap();
         (s.vmic.enabled && s.vmic.active, s.vmic.desktop_volume / 100.0)
     };
+    let speakers=real_default_sink(shared,inner).map(|x|x.1);
     let mut inn = inner.borrow_mut();
     if !active {
+        inn.taps.clear();
         for (_, mut st) in inn.tab_streams.drain() {
             let _ = st.disconnect();
         }
         return;
     }
-    let keys = TAB_AUDIO.keys();
+    let keys = TAB_AUDIO.keys().into_iter().filter(|k|k.1>=0||inn.taps.get(&k.2).is_some_and(|(_,m)| k.1 == -1||Some(&m.sink)==inn.sink_names.get(SHARE_SINK))).collect::<Vec<_>>();
     inn.tab_streams.retain(|k, st| {
         let keep = keys.contains(k) && !matches!(st.get_state(), StreamState::Failed | StreamState::Terminated);
         if !keep {
@@ -354,6 +357,8 @@ fn feed_tabs(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, inner: &Rc
         keep
     });
     for key in keys {
+        let local=key.1== -2;
+        let dest=if local{let Some(name)=speakers.as_deref() else{continue};name}else{MIX_SINK};
         if !inn.tab_streams.contains_key(&key) {
             let spec = Spec { format: Format::S16le, channels: 2, rate: RATE };
             let Some(mut props) = Proplist::new() else { continue };
@@ -374,11 +379,12 @@ fn feed_tabs(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, inner: &Rc
                 minreq: u32::MAX,
                 fragsize: u32::MAX,
             };
-            if st.connect_playback(Some(MIX_SINK), Some(&attr), StreamFlags::ADJUST_LATENCY, None, None).is_ok() {
+            if st.connect_playback(Some(dest), Some(&attr), StreamFlags::ADJUST_LATENCY, None, None).is_ok() {
                 inn.tab_streams.insert(key, st);
             }
             continue;
         }
+        let app=inn.taps.get(&key.2).filter(|_|key.1<0).map(|a|a.0.clone());
         let st = inn.tab_streams.get_mut(&key).unwrap();
         if st.get_state() != StreamState::Ready {
             continue;
@@ -388,6 +394,16 @@ fn feed_tabs(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, inner: &Rc
         if samples.is_empty() {
             continue;
         }
+        let gain=if local{
+            let name=format!("hear:{}",app.unwrap());
+            let g=crate::levels::gain(&name);
+            crate::levels::peak(&name,samples.iter().map(|x|x.unsigned_abs()).max().unwrap_or(0) as f32*g/32768.);
+            g
+        }else if let Some(app)=app {
+            let g=gain*crate::levels::gain(&app);
+            crate::levels::peak(&app,samples.iter().map(|x|x.unsigned_abs()).max().unwrap_or(0) as f32*g/32768.);
+            g
+        }else{gain};
         let bytes: Vec<u8> = samples
             .iter()
             .flat_map(|s| ((*s as f32 * gain).clamp(-32768.0, 32767.0) as i16).to_le_bytes())
@@ -444,12 +460,7 @@ fn handle_cmd(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, flags: &R
                 intro.set_source_mute_by_name(&s.mic_name, m, None);
             }
         }
-        Cmd::DesktopMixVolume(pct) => {
-            let s = shared.lock().unwrap();
-            if let Some((idx, ch)) = s.vmic.desktop_stream {
-                intro.set_sink_input_volume(idx, &volumes(pct, ch), None);
-            }
-        }
+        Cmd::DesktopMixVolume(pct) => shared.lock().unwrap().vmic.desktop_volume=pct,
         Cmd::Reconcile => flags.dirty.set(true),
         Cmd::Shutdown => {}
     }
@@ -845,7 +856,19 @@ fn reconcile_routing(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, in
             .collect();
         (active, list)
     };
-    let _ = active;
+    let mut taps=std::mem::take(&mut inner.borrow_mut().taps);
+    let s=shared.lock().unwrap();
+    taps.retain(|id,(key,m)|active&&s.streams.get(id).is_some_and(|e|e.sink==m.sink&&e.app_key==*key&&s.shared_apps.contains(key))&&!matches!(m.stream.borrow().get_state(),StreamState::Failed|StreamState::Terminated));
+    for e in s.streams.values().filter(|e|active&&s.shared_apps.contains(&e.app_key)&&(e.sink==share_idx||Some(e.sink)==send_only_idx)){
+        if taps.contains_key(&e.index){continue}
+        if let Some((device,_))=inner.borrow().sinks.get(&e.sink){
+            if let Some(stream)=tap(ctx,device,e.index,e.sink==share_idx){
+                taps.insert(e.index,(e.app_key.clone(),Meter{stream,sink:e.sink,corked:false}));
+            }
+        }
+    }
+    drop(s);
+    inner.borrow_mut().taps=taps;
     let mut inn = inner.borrow_mut();
     let live: HashSet<u32> = wanted.iter().map(|w| w.0).collect();
     inn.moves.retain(|k, _| live.contains(k));
@@ -870,7 +893,7 @@ fn reconcile_vmic(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, inner
         let s = shared.lock().unwrap();
         (s.vmic.enabled, s.mic_name.clone())
     };
-    let default_sink = real_default_sink(shared, inner).map(|d| d.1).unwrap_or_default();
+
 
     if !enabled {
         // Send shared apps back to the speakers first, then remove our devices.
@@ -905,7 +928,7 @@ fn reconcile_vmic(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, inner
             i.mods.send_only_loop.is_some(),
         )
     };
-    let (has_mix, has_share, has_remap, mic_loop, has_desk, hear_loop, has_so_sink, has_so_loop) = mods;
+    let (has_mix, has_share, has_remap, mic_loop, _has_desk, _hear_loop, has_so_sink, _has_so_loop) = mods;
 
     if !has_mix {
         load_module(
@@ -980,35 +1003,11 @@ fn reconcile_vmic(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, inner
         }
         _ => {}
     }
-    // "Send only" apps -> mix only (no loop to your speakers).
-    if !has_so_loop {
-        let args = loop_args(&format!("{SEND_ONLY_SINK}.monitor"), MIX_SINK, SEND_ONLY_LOOP_NAME);
-        load_module(ctx, inner, shared, flags, "module-loopback", args, |m, i| m.send_only_loop = Some(i));
-        return;
+    // Separate each sender before applying its send level.
+    {
+        let mut s=shared.lock().unwrap();
+        if s.vmic.desktop_stream.is_none(){s.vmic.desktop_stream=Some((0,2));s.vmic.desktop_volume=100.;}
     }
-    // Shared apps -> mix.
-    if !has_desk {
-        let args = loop_args(&format!("{SHARE_SINK}.monitor"), MIX_SINK, DESKTOP_LOOP_NAME);
-        load_module(ctx, inner, shared, flags, "module-loopback", args, |m, i| m.desk_loop = Some((i, SHARE_SINK.into())));
-        return;
-    }
-    // Shared apps -> your speakers/headphones, so you still hear them (follows the default output).
-    match &hear_loop {
-        Some((idx, sink)) if *sink != default_sink => {
-            let idx = *idx;
-            inner.borrow_mut().mods.hear_loop = None;
-            unload_module(ctx, inner, flags, idx);
-            return;
-        }
-        None if !default_sink.is_empty() => {
-            let d2 = default_sink.clone();
-            let args = loop_args(&format!("{SHARE_SINK}.monitor"), &default_sink, HEAR_LOOP_NAME);
-            load_module(ctx, inner, shared, flags, "module-loopback", args, move |m, i| m.hear_loop = Some((i, d2.clone())));
-            return;
-        }
-        _ => {}
-    }
-
     reconcile_routing(ctx, shared, inner);
     let mut s = shared.lock().unwrap();
     s.vmic.active = true;
@@ -1042,4 +1041,32 @@ fn shutdown(ml: &mut Mainloop, ctx: &Rc<RefCell<Context>>, inner: &Rc<RefCell<In
     }
     ctx.borrow_mut().disconnect();
     shared.lock().unwrap().connected = false;
+}
+
+fn tap(ctx:&Rc<RefCell<Context>>,device:&str,id:u32,hear:bool)->Option<Rc<RefCell<Stream>>>{
+    let spec=Spec{format:Format::S16le,channels:2,rate:48000};
+    let mut props=Proplist::new()?;
+    props.set_str(properties::APPLICATION_ID,"io.github.micmixer").ok()?;
+    let mut st=Stream::new_with_proplist(&mut ctx.borrow_mut(),"micmixer_send",&spec,None,&mut props)?;
+    st.set_monitor_stream(id).ok()?;
+    let stream=Rc::new(RefCell::new(st));
+    let weak=Rc::downgrade(&stream);
+    stream.borrow_mut().set_read_callback(Some(Box::new(move |_|{
+        let Some(s)=weak.upgrade() else{return};
+        let Ok(mut s)=s.try_borrow_mut() else{return};
+        loop{
+            match s.peek(){
+                Ok(PeekResult::Data(d))=>{
+                    crate::tab_audio::TAB_AUDIO.push((0,-1,id),d);
+                    if hear{crate::tab_audio::TAB_AUDIO.push((0,-2,id),d);}
+                },
+                Ok(PeekResult::Hole(_))=>{},
+                _=>break,
+            }
+            if s.discard().is_err(){break}
+        }
+    })));
+    let attr=BufferAttr{maxlength:u32::MAX,tlength:u32::MAX,prebuf:u32::MAX,minreq:u32::MAX,fragsize:3840};
+    stream.borrow_mut().connect_record(Some(device),Some(&attr),StreamFlags::ADJUST_LATENCY|StreamFlags::DONT_MOVE).ok()?;
+    Some(stream)
 }
