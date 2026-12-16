@@ -403,7 +403,7 @@ fn feed_tabs(ctx: &Rc<RefCell<Context>>, shared: &Arc<Mutex<Shared>>, inner: &Rc
             let g=gain*crate::levels::gain(&app);
             crate::levels::peak(&app,samples.iter().map(|x|x.unsigned_abs()).max().unwrap_or(0) as f32*g/32768.);
             g
-        }else{gain};
+        }else{crate::tab_audio::tab_gain(key,gain,samples.iter())};
         let bytes: Vec<u8> = samples
             .iter()
             .flat_map(|s| ((*s as f32 * gain).clamp(-32768.0, 32767.0) as i16).to_le_bytes())

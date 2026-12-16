@@ -56,6 +56,7 @@ pub struct BrowserConn {
     pub name: String,
     /// Extension version, e.g. "0.3.0" (empty for versions that didn't report it).
     pub version: String,
+    pub focus:bool,
     pub tabs: Vec<TabEntry>,
 }
 
@@ -67,6 +68,8 @@ struct StateMsg {
     browser: String,
     #[serde(default)]
     version: String,
+    #[serde(default)]
+    capabilities:Vec<String>,
     #[serde(default)]
     tabs: Vec<TabEntry>,
 }
@@ -135,6 +138,9 @@ impl Bridge {
         self.send(conn, format!(r#"{{"type":"volume","tab":{tab},"volume":{v}}}"#));
     }
 
+    pub fn can_focus(&self,conn:u32)->bool{
+        self.browsers.lock().unwrap().get(&conn).is_some_and(|b|b.focus)
+    }
     pub fn focus(&self, conn:u32, tab:i64) { self.send(conn,format!(r#"{{"type":"focus","tab":{tab}}}"#)); }
     pub fn set_tab_mute(&self, conn: u32, tab: i64, muted: bool) {
         self.tab_mut(conn, tab, |t| t.muted = muted);
@@ -231,7 +237,7 @@ impl Bridge {
         let (tx, rx) = mpsc::channel::<String>();
         self.senders.lock().unwrap().insert(id, tx);
         self.browsers.lock().unwrap().insert(id, BrowserConn::default());
-        let _ = ws.send(Message::text(r#"{"type":"refresh"}"#));
+        let _ = ws.send(Message::text(r#"{"type":"refresh","protocol":1,"capabilities":["focus","tabGain"]}"#));
 
         self.pump(&mut ws, &rx, id, &repaint);
 
@@ -265,6 +271,7 @@ impl Bridge {
                                 crate::clog!("extension connected: {} v{} (connection {id})", m.browser, m.version);
                             }
                             e.name = if m.browser.is_empty() { "Browser".into() } else { m.browser };
+                            e.focus=m.capabilities.iter().any(|s|s=="focus")||m.version=="0.8.1";
                             e.version = m.version;
                             e.tabs = m.tabs;
                             for t in &mut e.tabs {
@@ -279,7 +286,8 @@ impl Bridge {
                 Ok(Message::Binary(b)) => {
                     if b.len() > 12 {
                         let u = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
-                        if u(8) == crate::tab_audio::RATE {
+                        let shared=self.browsers.lock().unwrap().get(&id).is_some_and(|c|c.tabs.iter().any(|t|t.id==u(0) as i64&&t.shared));
+                        if shared && u(8) == crate::tab_audio::RATE {
                             crate::tab_audio::TAB_AUDIO.push((id, u(0) as i64, u(4)), &b[12..]);
                         }
                     }

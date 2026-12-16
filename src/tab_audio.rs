@@ -67,8 +67,9 @@ impl TabAudio {
     pub fn mix_into(&self, out: &mut [f32], gain: f32) {
         let mut map = self.sources.lock().unwrap();
         map.retain(|_, s| s.last.elapsed() < STALE);
-        for src in map.values_mut() {
+        for (key,src) in map.iter_mut() {
             let n = out.len().min(src.samples.len()) & !1;
+            let gain=tab_gain(*key, gain,src.samples.iter().take(n));
             for (o, s) in out.iter_mut().zip(src.samples.drain(..n)) {
                 *o += s as f32 / 32768.0 * gain;
             }
@@ -78,4 +79,21 @@ impl TabAudio {
     pub fn clear_connection(&self, conn: u32) {
         self.sources.lock().unwrap().retain(|k, _| k.0 != conn);
     }
+}
+
+pub fn tab_gain<'a>(key:Key,master:f32,samples:impl Iterator<Item=&'a i16>)->f32{
+    if key.0==0{return master}
+    let name=format!("tab:{}:{}",key.0,key.1);
+    let g=master*crate::levels::gain(&name);
+    crate::levels::peak(&name,samples.map(|x|x.unsigned_abs()).max().unwrap_or(0) as f32*g/32768.);
+    g
+}
+#[test]
+fn per_tab_mix_and_disconnect(){
+    let b=TabAudio::default();
+    for id in [1,2]{b.push((id,3,0),&[0,32,0,32]);}
+    b.clear_connection(1);
+    let mut out=[0.;2];
+    b.mix_into(&mut out,1.);
+    assert_eq!(out,[0.125;2]);
 }

@@ -140,7 +140,7 @@ async function buildState() {
     });
   }
   if (changed) await setState(st);
-  return { type: "state", browser: browserName(), version: VERSION, tabs: out };
+  return { type: "state", browser: browserName(), version: VERSION, protocol: 1, capabilities: ["focus","pcm48"], tabs: out };
 }
 
 function scheduleSend() {
@@ -155,6 +155,10 @@ function scheduleSend() {
 
 // ---- Commands from MicMixer ----
 async function handle(msg) {
+  if (msg.type === "refresh") {
+    scheduleSend();
+    return;
+  }
   if (msg.type === "focus") {
     const tab = await chrome.tabs.update(msg.tab, {active:true}).catch(() => null);
     if (tab) await chrome.windows.update(tab.windowId, {focused:true}).catch(() => {});

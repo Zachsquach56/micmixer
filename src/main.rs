@@ -1130,7 +1130,7 @@ impl MixerApp {
                 ui.set_width(ui.available_width());
                 ui.label(RichText::new("What it can't do (yet)").strong());
                 bullet(ui, "Firefox tabs: per-tab control only works in Brave, Chrome and Edge.");
-                bullet(ui, "Send a single tab's copy-protected audio (e.g. Spotify's web player, Netflix) or sound a page generates itself (some web games) into a call. Ticking the whole browser does send those.");
+                bullet(ui, "Guarantee tab capture on protected players or some web games. Silence can also mean the browser could not capture the media.");
                 bullet(ui, "Tab volume above 100%, or volume for sound a web page generates itself (some web games); those tabs can still be muted.");
                 bullet(ui, "Deafen you in Discord: Discord has no way for other programs to do that. Muting Discord's row silences it for you.");
                 bullet(ui, "Pause apps that don't support the system media controls.");
@@ -1931,8 +1931,9 @@ impl eframe::App for MixerApp {
                                     // (+ one spacing: makes the row exactly as wide as an app row.)
                                     let title_w = (name_w - indent + ui.spacing().item_spacing.x + extra).max(40.0);
                                     let site = if t.site.is_empty() { String::new() } else { format!("\n{}", t.site) };
-                                    if ui.small_button("↗").on_hover_text("Show browser tab").clicked(){app.bridge.focus(*conn,t.id);}
-                                    let title_response=name_label(ui, (title_w-30.).max(12.), txt).interact(egui::Sense::click());title_response.context_menu(|ui|{if ui.button("Show browser tab").clicked(){app.bridge.focus(*conn,t.id);ui.close();}});
+                                    let focus=app.bridge.can_focus(*conn);
+                                    if ui.add_enabled(focus,egui::Button::new("↗").small()).on_disabled_hover_text("Requires extension 0.8.1 or newer").on_hover_text("Show browser tab").clicked(){app.bridge.focus(*conn,t.id);}
+                                    let title_response=name_label(ui, (title_w-30.).max(12.), txt).interact(egui::Sense::click());title_response.context_menu(|ui|{if ui.add_enabled(focus,egui::Button::new("Show browser tab")).clicked(){app.bridge.focus(*conn,t.id);ui.close();}});
                                     title_response
                                         .on_hover_text(format!("{}{site}\nTab in {}", t.title, app.rows[key].name));
                                     tab_indicator(ui, TAB_BADGE_W, t.audible && !t.muted);
@@ -1955,6 +1956,10 @@ impl eframe::App for MixerApp {
                                         }
                                     });
                                 });
+                                if t.shared && vmic_on && !app.settings.shared_apps.contains(key){
+                                    let k=format!("tab:{conn}:{}",t.id);
+                                    ui.push_id(&k,|ui|{levels::row(ui,&k,"Tab send");});
+                                }
                             }
                         }
                     }
