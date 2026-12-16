@@ -12,6 +12,7 @@ mod media;
 mod model;
 mod rebrand;
 mod tab_audio;
+mod listen;
 mod updater;
 mod developer;
 mod diagnostics;
@@ -1533,6 +1534,7 @@ impl eframe::App for MixerApp {
             });
             ui.add_space(2.0);
             if self.page == Page::Diagnostics {
+                listen::panel(ui,vmic.enabled);
                 self.diagnostics.show(ui, &self.shared, &self.bridge);
                 return;
             }
@@ -1909,7 +1911,9 @@ impl eframe::App for MixerApp {
                                     // (+ one spacing: makes the row exactly as wide as an app row.)
                                     let title_w = (name_w - indent + ui.spacing().item_spacing.x + extra).max(40.0);
                                     let site = if t.site.is_empty() { String::new() } else { format!("\n{}", t.site) };
-                                    name_label(ui, title_w, txt)
+                                    if ui.small_button("↗").on_hover_text("Show browser tab").clicked(){app.bridge.focus(*conn,t.id);}
+                                    let title_response=name_label(ui, (title_w-30.).max(12.), txt).interact(egui::Sense::click());title_response.context_menu(|ui|{if ui.button("Show browser tab").clicked(){app.bridge.focus(*conn,t.id);ui.close();}});
+                                    title_response
                                         .on_hover_text(format!("{}{site}\nTab in {}", t.title, app.rows[key].name));
                                     tab_indicator(ui, TAB_BADGE_W, t.audible && !t.muted);
                                     let tg = Target::Tab(*conn, t.id);

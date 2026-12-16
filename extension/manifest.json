@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Tab and App Mixer \u2013 Tab Control",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Lets the Tab and App Mixer desktop app show, pause, mute and set the volume of individual tabs that play sound.",
   "icons": {
     "16": "icons/icon-16.png",

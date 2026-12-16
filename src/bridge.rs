@@ -135,6 +135,7 @@ impl Bridge {
         self.send(conn, format!(r#"{{"type":"volume","tab":{tab},"volume":{v}}}"#));
     }
 
+    pub fn focus(&self, conn:u32, tab:i64) { self.send(conn,format!(r#"{{"type":"focus","tab":{tab}}}"#)); }
     pub fn set_tab_mute(&self, conn: u32, tab: i64, muted: bool) {
         self.tab_mut(conn, tab, |t| t.muted = muted);
         self.send(conn, format!(r#"{{"type":"mute","tab":{tab},"muted":{muted}}}"#));

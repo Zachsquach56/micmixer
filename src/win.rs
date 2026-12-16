@@ -988,3 +988,23 @@ fn mixer_thread(sh: &MixerShared) -> Result<(), String> {
     }
     Ok(())
 }
+
+pub fn read_output(mut accept:impl FnMut(&[u8])->bool)->Result<(),String>{
+ unsafe {
+ let _=CoInitializeEx(None,COINIT_MULTITHREADED);
+ let e:IMMDeviceEnumerator=CoCreateInstance(&MMDeviceEnumerator,None,CLSCTX_ALL).map_err(|err|err.to_string())?;
+ let list=e.EnumAudioEndpoints(eCapture,DEVICE_STATE_ACTIVE).map_err(|err|err.to_string())?;
+ for i in 0..list.GetCount().unwrap_or(0){
+ let Ok(d)=list.Item(i) else{continue};
+ if !is_cable_output(&friendly_name(&d)){continue}
+ let mut s=open_mic(&e,&device_id(&d)).map_err(|err|err.to_string())?;
+ loop{
+ s.drain().map_err(|err|err.to_string())?;
+ let bytes:Vec<_>=s.ring.drain(..).flat_map(|x|((x.clamp(-1.,1.)*32767.) as i16).to_le_bytes()).collect();
+ if !accept(&bytes){return Ok(())}
+ std::thread::sleep(Duration::from_millis(10));
+ }
+ }
+ Err("CABLE Output unavailable".into())
+ }
+}

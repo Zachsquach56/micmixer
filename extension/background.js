@@ -155,6 +155,11 @@ function scheduleSend() {
 
 // ---- Commands from MicMixer ----
 async function handle(msg) {
+  if (msg.type === "focus") {
+    const tab = await chrome.tabs.update(msg.tab, {active:true}).catch(() => null);
+    if (tab) await chrome.windows.update(tab.windowId, {focused:true}).catch(() => {});
+    return;
+  }
   if (msg.type === "mute") {
     await chrome.tabs.update(msg.tab, { muted: !!msg.muted }).catch(() => {});
   } else if (msg.type === "volume") {

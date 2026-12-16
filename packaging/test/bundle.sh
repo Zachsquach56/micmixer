@@ -9,6 +9,8 @@ make_bundle() {
     curl -fsSL --retry 3 "https://github.com/Zachsquach56/micmixer/releases/download/v0.9.5/$file" -o "$folder/launcher.$ext"
     echo "$digest  $folder/launcher.$ext" | sha256sum -c -
     cp packaging/test/{README.txt,"$script"} "$folder/"
+    cp "docs/testing/$version.md" "$folder/CHECKLIST.md"
+    cp -r extension "$folder/"
     echo "$version" > "$folder/VERSION"
     (cd "$folder"; sha256sum "candidate.$ext" "launcher.$ext" VERSION > SHA256SUMS)
 }
