@@ -1510,13 +1510,15 @@ dependencies = [
 
 [[package]]
 name = "micmixer"
-version = "0.9.3"
+version = "0.9.5"
 dependencies = [
  "eframe",
  "egui",
  "libc",
  "libpulse-binding",
+ "ring",
  "rustls",
+ "semver",
  "serde",
  "serde_json",
  "tungstenite",

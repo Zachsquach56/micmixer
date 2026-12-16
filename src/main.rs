@@ -13,6 +13,7 @@ mod model;
 mod rebrand;
 mod tab_audio;
 mod updater;
+mod developer;
 #[cfg(target_os = "linux")]
 mod pulse;
 #[cfg(target_os = "linux")]
@@ -86,18 +87,8 @@ struct CrashNotice {
     copied: bool,
 }
 
-#[cfg(windows)]
 fn settings_path() -> Option<PathBuf> {
-    let base = std::env::var_os("APPDATA").map(PathBuf::from)?;
-    Some(base.join("MicMixer").join("settings.json"))
-}
-
-#[cfg(not(windows))]
-fn settings_path() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("micmixer").join("settings.json"))
+    Some(crashlog::dir()?.join("settings.json"))
 }
 
 fn load_settings() -> Settings {
@@ -200,6 +191,7 @@ struct MixerApp {
     ext_help: bool,
     /// Browsers already asked to reload an outdated extension this run.
     ext_reloaded: HashSet<String>,
+    dev: developer::Panel,
     about: bool,
     crash: Option<CrashNotice>,
     report: Option<ReportDraft>,
@@ -218,7 +210,7 @@ enum SliderResult {
 impl MixerApp {
     fn new(cc: &eframe::CreationContext) -> Self {
         // Renamed from MicMixer: rename old Windows shortcuts etc. (no-op elsewhere).
-        rebrand::run();
+        if !developer::DEV { rebrand::run(); }
         let mut settings = load_settings();
         clog!(
             "settings: virtual mic {}, {} app(s) sent ({} send only), mic {}",
@@ -277,11 +269,11 @@ impl MixerApp {
         let ext_dir = extension::ensure();
 
         #[cfg(target_os = "linux")]
-        let menu_missing = {
+        let menu_missing = if developer::DEV { false } else {
             desktop::refresh_if_moved();
             desktop::status() == desktop::Status::NotInstalled
         };
-        autostart::refresh();
+        if !developer::DEV {autostart::refresh();}
         let autostart_on = autostart::enabled();
         #[cfg(not(target_os = "linux"))]
         let menu_missing = false;
@@ -320,9 +312,10 @@ impl MixerApp {
             ext_dir,
             ext_help: false,
             ext_reloaded: HashSet::new(),
+            dev: Default::default(),
             about: false,
             crash,
-            report: None,
+            report: developer::recovery(),
             last_heartbeat: Instant::now(),
             install_pick: None,
             versions_requested: false,
@@ -954,8 +947,10 @@ impl MixerApp {
             ui.label(RichText::new(format!("{platform} · built {}", env!("MICMIXER_BUILD_DATE"))).weak());
             ui.add_space(8.0);
 
+            self.dev.show(ui, &mut self.report, matches!(self.updater.state(),updater::State::Checking | updater::State::Downloading(_) | updater::State::Ready(_)));
+            ui.add_space(8.0);
             // ---- Version & updates ----
-            egui::Frame::group(ui.style()).show(ui, |ui| {
+            if !developer::enabled() { egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(RichText::new("Version & updates").strong());
                 egui::Grid::new("about_versions").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
@@ -1093,6 +1088,7 @@ impl MixerApp {
             });
             ui.add_space(8.0);
 
+            }
             // ---- What it can do ----
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -1523,9 +1519,10 @@ impl eframe::App for MixerApp {
                 if ui.selectable_label(!self.about, RichText::new("Mixer").strong()).clicked() {
                     self.about = false;
                 }
-                if ui.selectable_label(self.about, RichText::new("About").strong()).clicked() {
+                if ui.selectable_label(self.about, RichText::new("Settings & About").strong()).clicked() {
                     self.about = true;
                 }
+                self.dev.tick(ui);
                 if let updater::State::Ready(v) = self.updater.state() {
                     ui.colored_label(Color32::from_rgb(90, 210, 120), RichText::new(format!("· {v} ready, restart to update")).small());
                 }
@@ -1968,7 +1965,7 @@ impl eframe::App for MixerApp {
                             self.menu_prompt = true;
                         }
                     }
-                    if autostart::available() {
+                    if !developer::DEV && autostart::available() {
                         let mut on = self.autostart_on;
                         if ui.checkbox(&mut on, RichText::new("Start when I log in").small()).changed() {
                             match autostart::set(on) {
@@ -2021,7 +2018,8 @@ impl eframe::App for MixerApp {
         self.install_dialog(&ctx);
         self.crash_dialog(&ctx);
         self.report_dialog(&ctx);
-        self.reload_outdated_extensions();
+        developer::ready();
+        if !developer::DEV { self.reload_outdated_extensions(); }
         // Animate meters at 20 fps only while something is moving; otherwise just check once a
         // second (changes from the audio system trigger an immediate redraw anyway).
         let moving = self.mic_meter > 0.0005 || self.rows.values().any(|r| r.meter > 0.0005);
@@ -2061,7 +2059,11 @@ fn submit_relay_report(title: &str, body: &str) -> Result<String, String> {
         .send(payload.as_bytes())
         .map_err(|_| "Could not confirm submission. Wait before retrying, or use manual reporting.".to_string())?;
     let raw = response.body_mut().read_to_string().map_err(|_| "Could not read relay response.".to_string())?;
-    let value: serde_json::Value = serde_json::from_str(&raw).map_err(|_| "Invalid relay response.".to_string())?;
+    relay_response(&raw)
+}
+
+fn relay_response(raw: &str) -> Result<String, String> {
+    let value: serde_json::Value = serde_json::from_str(raw).map_err(|_| "Invalid relay response.".to_string())?;
     if value["success"].as_bool() != Some(true) {
         return Err("Relay did not confirm submission. Wait before retrying.".into());
     }
@@ -2097,6 +2099,7 @@ fn open_url(url: &str) {
 }
 
 fn main() -> eframe::Result {
+    let Some(_session) = developer::enter() else {return Ok(())};
     crashlog::init();
     #[cfg(unix)]
     unsafe {

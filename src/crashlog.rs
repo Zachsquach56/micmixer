@@ -49,7 +49,9 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-pub fn dir() -> Option<PathBuf> {
+pub fn dir() -> Option<PathBuf> {Some(crate::developer::profile(base()?,crate::developer::DEV))}
+
+pub fn base() -> Option<PathBuf> {
     #[cfg(windows)]
     let base = std::env::var_os("APPDATA").map(|p| PathBuf::from(p).join("MicMixer"));
     #[cfg(not(windows))]

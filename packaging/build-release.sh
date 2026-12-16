@@ -17,6 +17,7 @@ cp target/x86_64-pc-windows-gnu/release/micmixer.exe dist/MicMixer-Windows-x64.e
 
 # Windows setup wizard (NSIS), wrapping the .exe above.
 version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+if [[ "$version" == *-dev.* ]]; then exit 0; fi
 makensis -V2 -DVERSION="$version" -DROOT="$PWD" packaging/windows/installer.nsi
 
 # Browser extension.

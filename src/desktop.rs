@@ -133,7 +133,7 @@ pub fn install(autostart: bool) -> Result<PathBuf, String> {
 pub fn relaunch(exe: &Path) -> bool {
     std::process::Command::new("sh")
         .arg("-c")
-        .arg("sleep 1.5; exec \"$0\"")
+        .arg("sleep 1.5; exec \"$0\" --restart")
         .arg(exe)
         // The AppImage runtime sets this itself; set it anyway so nothing sees the old location.
         .env("APPIMAGE", exe)

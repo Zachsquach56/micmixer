@@ -35,7 +35,7 @@ pub fn folder() -> Option<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
         .map(|p| p.join("micmixer"));
-    Some(base?.join("browser-extension"))
+    Some(crate::developer::profile(base?,crate::developer::DEV).join("browser-extension"))
 }
 
 /// Write the bundled extension to its folder (only files that changed). Returns the folder.

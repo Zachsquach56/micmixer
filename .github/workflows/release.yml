@@ -1,54 +1,52 @@
-# Publishes the downloads as a GitHub Release named after the version in Cargo.toml.
-# Bump `version` in Cargo.toml and push to main: GitHub builds the files, creates the
-# vX.Y.Z tag and the Release. Versions that already have a Release are skipped.
 name: Release
-
 on:
   push:
-    branches: [main]
-    paths: ["Cargo.toml", ".github/workflows/release.yml"]
-    tags: ["v*"]
+    branches: [develop]
   workflow_dispatch:
+    inputs:
+      channel:
+        type: choice
+        options: [validate, stable, developer]
+        default: validate
+        required: true
+      version:
+        description: 'Exact version to publish, e.g. 0.9.5 or 0.9.6-dev.1'
+        type: string
 
 permissions:
-  contents: write
-
+  contents: read
 jobs:
-  release:
-    # Releases (and the auto-updates that use them) come only from the public repository;
-    # the private development copy never publishes.
+  build:
     if: github.repository == 'Zachsquach56/micmixer'
     runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
-      # This repository uses SHA-256 object IDs, which actions/checkout doesn't support yet,
-      # so clone with plain git (it detects the format automatically).
-      - name: Get the code
-        env:
-          TOKEN: ${{ github.token }}
+      - name: Check out the event commit (SHA-256 repository)
         run: |
-          git clone --depth 1 --branch "$GITHUB_REF_NAME" \
-            "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_WORKSPACE"
-          git -C "$GITHUB_WORKSPACE" log --oneline -1
-
-      - name: Work out the version
-        id: ver
+          git clone --no-checkout "https://github.com/$GITHUB_REPOSITORY.git" .
+          git checkout --detach "$GITHUB_SHA"
+      - id: version
         env:
-          GH_TOKEN: ${{ github.token }}
+          REQUEST: ${{ inputs.version }}
+          CHANNEL: ${{ inputs.channel }}
         run: |
-          v="v$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
-          echo "tag=$v" >> "$GITHUB_OUTPUT"
-          if gh release view "$v" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release $v already exists; nothing to do."
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-          fi
-
+          base=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          [[ "$base" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          case "$CHANNEL" in
+            stable) [[ "$GITHUB_REF" == refs/heads/main && "$REQUEST" == "$base" ]] ;;
+            developer)
+              [[ "$GITHUB_REF" == refs/heads/develop ]]
+              packaging/dev-version.sh "$REQUEST"
+              base="$REQUEST" ;;
+            validate|"") ;;
+            *) exit 1 ;;
+          esac
+          echo "version=$base" >> "$GITHUB_OUTPUT"
       - name: Install build tools
-        if: steps.ver.outputs.exists == 'false'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libpulse-dev mingw-w64 nsis zip
+          sudo apt-get install -y libpulse-dev mingw-w64 nsis zip xvfb libxkbcommon-x11-0 libgl1-mesa-dri
           rustup update stable
           rustup default stable
           rustup target add x86_64-pc-windows-gnu
@@ -56,25 +54,48 @@ jobs:
           python3 -m venv "$HOME/zigenv"
           "$HOME/zigenv/bin/pip" install ziglang cargo-zigbuild
           echo "$HOME/zigenv/bin" >> "$GITHUB_PATH"
-          sudo curl -sSL -o /usr/local/bin/appimagetool \
+          sudo curl -fsSL -o /usr/local/bin/appimagetool \
             https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           sudo chmod +x /usr/local/bin/appimagetool
 
-      - name: Build downloads
-        if: steps.ver.outputs.exists == 'false'
-        run: packaging/build-release.sh
-
-      - name: Publish release
-        if: steps.ver.outputs.exists == 'false'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.ver.outputs.tag }}
+      - name: Test and package both platforms
         run: |
-          gh release create "$TAG" \
-            --target "$GITHUB_REF_NAME" \
-            --title "Tab and App Mixer ${TAG#v}" \
-            --notes-file packaging/release-notes.md \
-            dist/MicMixer-x86_64.AppImage \
-            dist/MicMixer-Setup.exe \
-            dist/MicMixer-Windows-x64.exe \
-            dist/MicMixer-Tab-Control-extension.zip
+          cargo test --locked
+          packaging/build-release.sh
+          test -s dist/MicMixer-Windows-x64.exe
+          test -s dist/MicMixer-x86_64.AppImage
+          if [[ ! -f dist/MicMixer-Setup.exe ]]; then
+            echo 'Experimental downloads are launched only from stable Settings.' > dist/notes.md
+          else
+            cp packaging/release-notes.md dist/notes.md
+            xvfb-run -a python3 packaging/recovery-smoke.py
+          fi
+          cd dist
+          sha256sum MicMixer-* > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && (inputs.channel == 'stable' || inputs.channel == 'developer')
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ inputs.channel }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          sha256sum -c SHA256SUMS
+          flags=(--latest)
+          if [[ "$CHANNEL" == developer ]]; then flags=(--prerelease --latest=false); fi
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Tab and App Mixer $VERSION" --notes-file notes.md "${flags[@]}" MicMixer-* SHA256SUMS
