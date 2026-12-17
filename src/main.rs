@@ -2164,6 +2164,12 @@ fn open_url(url: &str) {
 }
 
 fn main() -> eframe::Result {
+    if developer::DEV && std::env::var_os("MICMIXER_SUPERVISED").is_none(){
+        return eframe::run_native("MicMixer version manager",eframe::NativeOptions{
+            viewport:egui::ViewportBuilder::default().with_inner_size([640.,520.]),
+            ..Default::default()
+        },Box::new(|_|Ok(Box::new(developer::Manager::new()))));
+    }
     let start = Instant::now();
     let Some(_session) = developer::enter() else {return Ok(())};
     crashlog::init();

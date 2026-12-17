@@ -234,39 +234,100 @@ pub fn recovery() -> Option<crate::ReportDraft> {
 }
 
 enum Action {
-    Install,
+    Install(updater::Version),
     Restore,
     Crash,
 }
 enum Response {
-    Checked(Option<updater::Version>),
+    Checked(Vec<updater::Version>),
     Installed,
     Healthy,
 }
 #[derive(Default)]
 pub struct Panel {
-    available: Option<updater::Version>,
+    standalone: bool,
+    versions: Vec<updater::Version>,
+    prefs: Option<Preferences>,
+    startup: bool,
     message: String,
     confirm: Option<Action>,
     job: Option<std::thread::JoinHandle<Result<Response, String>>>,
     checked: Option<Instant>,
     installing: bool,
 }
+#[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq)]
+pub(crate) struct Preferences {
+    pub(crate) auto: bool,
+    notify: bool,
+    pub(crate) pin: bool,
+}
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            auto: false,
+            notify: true,
+            pin: false,
+        }
+    }
+}
+pub(crate) fn auto_target<'a>(
+    prefs: &Preferences,
+    startup: bool,
+    running: &str,
+    versions: &'a [updater::Version],
+) -> Option<&'a updater::Version> {
+    versions
+        .first()
+        .filter(|v| startup && prefs.auto && !prefs.pin && updater::newer(&v.version, running))
+}
+fn links(ui: &mut egui::Ui, v: &str) {
+    if ui.small_button("Release notes").clicked() {
+        crate::open_url(&format!(
+            "https://github.com/{}/releases/tag/v{v}",
+            updater::REPO
+        ));
+    }
+    if ui.small_button("Checklist").clicked() {
+        crate::open_url(&format!(
+            "https://github.com/{}/blob/develop/docs/testing/{v}.md",
+            updater::REPO
+        ));
+    }
+}
 impl Panel {
+    fn install(&mut self, v: updater::Version) {
+        self.installing = true;
+        self.message = format!("Verifying {} before restart…", v.version);
+        let standalone = self.standalone;
+        self.job = Some(std::thread::spawn(move || {
+            record(&format!("Selected developer build {}", v.version));
+            if standalone && v.version == VERSION {
+                updater::restore_manager(&v)?;
+            } else {
+                updater::stage(&v)?;
+            }
+            Ok(Response::Installed)
+        }));
+    }
     fn check(&mut self) {
         self.confirm = None;
         self.checked = Some(Instant::now());
         self.message = "Checking developer releases…".into();
-        self.available = None;
         self.job = Some(std::thread::spawn(|| {
             let list = updater::fetch_versions(true)?;
-            Ok(Response::Checked(
-                list.into_iter()
-                    .find(|v| updater::newer(&v.version, VERSION)),
-            ))
+            Ok(Response::Checked(list))
         }));
     }
     pub fn tick(&mut self, ui: &mut egui::Ui) {
+        let prefs = self
+            .prefs
+            .get_or_insert_with(|| {
+                fs::read(file("version-options.json"))
+                    .ok()
+                    .and_then(|b| serde_json::from_slice(&b).ok())
+                    .unwrap_or_default()
+            })
+            .clone();
         if DEV {
             ui.colored_label(
                 egui::Color32::from_rgb(255, 150, 30),
@@ -282,18 +343,28 @@ impl Panel {
                 .join()
                 .unwrap_or_else(|_| Err("Worker stopped".into()))
             {
-                Ok(Response::Checked(v)) => {
-                    self.available = v;
-                    if let Some(v) = &self.available {
-                        format!("{} available", v.version)
-                    } else if DEV {
-                        "No newer developer build.".into()
+                Ok(Response::Checked(list)) => {
+                    self.versions = list;
+                    if let Some(v) = auto_target(&prefs, self.startup, VERSION, &self.versions)
+                        .cloned()
+                        .filter(|_| DEV)
+                    {
+                        self.install(v);
+                        self.message.clone()
+                    } else if self.versions.is_empty() {
+                        "No compatible developer prereleases published for this platform.".into()
                     } else {
-                        "No newer developer build. Stable remains installed.".into()
+                        format!("Latest available · {}", self.versions[0].version)
                     }
                 }
                 Ok(Response::Healthy) => "Relay online. No report sent.".into(),
                 Ok(Response::Installed) => {
+                    if self.standalone {
+                        self.message =
+                            "Verified. Close this window and launch your usual 0.9.5 shortcut."
+                                .into();
+                        return;
+                    }
                     if DEV || restart() {
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                     }
@@ -307,9 +378,20 @@ impl Panel {
             && self.job.is_none()
             && self.checked.is_none_or(|t| t.elapsed().as_secs() > 21600)
         {
+            self.startup = !self.standalone && self.checked.is_none();
             self.check()
         }
-        if self.available.is_some() {
+        if self.job.is_some() {
+            ui.ctx().request_repaint_after(Duration::from_millis(150));
+        }
+        if !self.standalone
+            && prefs.notify
+            && !prefs.pin
+            && self
+                .versions
+                .first()
+                .is_some_and(|v| updater::newer(&v.version, VERSION))
+        {
             ui.label("DEV update in Settings");
         }
     }
@@ -319,9 +401,18 @@ impl Panel {
             let mut on = enabled();
             let running = if DEV { "DEV" } else { "stable" };
             let channel = if on { "developer" } else { "stable" };
-            ui.label(format!("Running {running} {VERSION} · Updates: {channel}"));
+            let current=if self.standalone {
+                let active=fs::read_to_string(file("active")).unwrap_or_default();
+                let selected=active.split_whitespace().next().filter(|v|updater::channel(v,true)).unwrap_or("none");
+                ui.label(format!("Selected for next launch · {selected}"));
+                selected.to_string()
+            }else{
+                ui.label(format!("Running {running} {VERSION} · Updates: {channel}"));
+                VERSION.to_owned()
+            };
             if self.job.is_some() { ui.spinner(); }
             if !self.message.is_empty() { ui.label(&self.message); }
+            if !on && self.standalone{ui.label("Enable Developer Mode from stable 0.9.5 first.");return;}
             if !on {
                 let toggle = egui::Checkbox::new(&mut on, "Notify me about experimental builds");
                 if ui.add_enabled(!busy, toggle).changed() {
@@ -335,14 +426,50 @@ impl Panel {
                 self.confirmation(ui);
                 return;
             }
+            if DEV && !self.standalone{
+                ui.collapsing("How to return after a downgrade",|ui|{
+                    ui.label("Check developer updates in the older build to install the newest version. To pick a specific version, close MicMixer and open this manager file directly.");
+                    let path=binary(VERSION);
+                    ui.monospace(path.display().to_string());
+                    if ui.button("Copy manager path").clicked(){ui.ctx().copy_text(path.display().to_string());}
+                    ui.small("Settings for automatic updates and notifications apply only in builds that support them.");
+                });
+                let prefs=self.prefs.get_or_insert_with(Preferences::default);
+                let old=prefs.clone();
+                ui.add_enabled_ui(!self.installing,|ui|{
+                    ui.checkbox(&mut prefs.notify,"Notify me about newer builds");
+                    if ui.checkbox(&mut prefs.pin,"Stay on this build until I choose another").changed() && prefs.pin{prefs.auto=false}
+                    ui.add_enabled_ui(!prefs.pin,|ui|{
+                        ui.checkbox(&mut prefs.auto,"Automatically install newer builds and restart at launch");
+                    });
+                });
+                if *prefs!=old{
+                    if let Err(e)=write("version-options.json",&serde_json::to_string(prefs).unwrap()){
+                        *prefs=old;self.message=e;
+                    }
+                }
+                ui.horizontal_wrapped(|ui|{ui.label("This build");links(ui,VERSION);});
+            }
+            ui.strong("Available developer versions");
+            for v in &self.versions{
+                ui.push_id(&v.version,|ui|ui.horizontal_wrapped(|ui|{
+                    ui.label(&v.version);
+                    ui.weak(&v.date);
+                    if v.version==current{ui.label(if self.standalone{"Selected"}else{"Running"});}
+                    else if updater::selectable(&current,&v.version) || (self.standalone && current=="none" && updater::newer(&v.version,"0.9.5")){
+                        let label=if updater::newer(&current,&v.version){"Downgrade…"}else{"Install…"};
+                        if ui.add_enabled(self.job.is_none(),egui::Button::new(label)).clicked(){
+                            self.confirm=Some(Action::Install(v.clone()));
+                        }
+                    }
+                    links(ui,&v.version);
+                }));
+            }
             ui.horizontal_wrapped(|ui| {
                 if ui.add_enabled(self.job.is_none(), egui::Button::new("Check developer updates")).clicked() {
-                    self.check();
+                    self.startup=false; self.check();
                 }
-                if let Some(v) = &self.available {
-                    let button=egui::Button::new(format!("Install {}…",v.version));
-                    if ui.add_enabled(self.job.is_none(),button).clicked() { self.confirm=Some(Action::Install); }
-                }
+                if self.standalone{return;}
                 if ui.add_enabled(!self.installing, egui::Button::new("Disable and restore stable…")).clicked(){
                     self.confirm=Some(Action::Restore);
                 }
@@ -361,7 +488,11 @@ impl Panel {
     }
     fn confirmation(&mut self, ui: &mut egui::Ui) {
         let label=match self.confirm.as_ref().unwrap(){
-            Action::Install=>format!("Download, verify and restart into {}?",self.available.as_ref().unwrap().version),
+            Action::Install(v)=>if self.standalone{
+                format!("Select {} for the next launch? Earlier builds may drop newer developer settings.",v.version)
+            }else if updater::newer(VERSION,&v.version){
+                format!("Downgrade to {}? Older builds share your DEV settings and may drop newer options. To return, check developer updates or close MicMixer and open the dev.7 version manager.",v.version)
+            }else{format!("Verify and restart into {}?",v.version)},
             Action::Restore=>"Disable developer updates and return to the installed stable app and its original settings? Developer files will be kept.".into(),
             Action::Crash=>"Terminate DEV now? Three crashes in five minutes restore stable.".into()
         };
@@ -374,14 +505,20 @@ impl Panel {
             return;
         }
         match self.confirm.take().unwrap() {
-            Action::Install => {
-                let v = self.available.take().unwrap();
-                self.installing = true;
-                self.message = "Downloading and checking SHA-256…".into();
-                self.job = Some(std::thread::spawn(move || {
-                    record(&format!("Approved download {}", v.version));
-                    updater::stage(&v).map(|_| Response::Installed)
-                }));
+            Action::Install(v) => {
+                if updater::newer(VERSION, &v.version) {
+                    let mut prefs = self.prefs.clone().unwrap_or_default();
+                    prefs.auto = false;
+                    if let Err(e) = write(
+                        "version-options.json",
+                        &serde_json::to_string(&prefs).unwrap(),
+                    ) {
+                        self.message = e;
+                        return;
+                    }
+                    self.prefs = Some(prefs);
+                }
+                self.install(v)
             }
             Action::Crash => {
                 record("User requested test crash");
@@ -390,7 +527,7 @@ impl Panel {
             Action::Restore => match disable() {
                 Ok(()) => {
                     self.job = None;
-                    self.available = None;
+                    self.versions.clear();
                     self.message = "Stable updates restored.".into();
                     if DEV {
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close)
@@ -510,5 +647,49 @@ mod tests {
         assert!(!run("crash").unwrap());
         assert!(run("hang").is_err());
         assert!(monitor(Command::new(&path), &path, "test", TIMEOUT).is_err());
+    }
+}
+
+// A directly opened developer executable may select a version but never runs
+// the mixer outside the stable supervisor. Hold the same locks as the launcher.
+pub struct Manager {
+    panel: Panel,
+    locks: Result<(fs::File, fs::File), String>,
+}
+impl Manager {
+    pub fn new() -> Self {
+        let lock = || -> Result<_, String> {
+            let base = crashlog::base().ok_or("No configuration directory")?;
+            fs::create_dir_all(root()).map_err(|e| e.to_string())?;
+            let acquire = |path| {
+                let f = session_file(path).map_err(|e| e.to_string())?;
+                f.try_lock().map_err(|_| {
+                    "Close all MicMixer windows, then reopen this manager.".to_string()
+                })?;
+                Ok::<_, String>(f)
+            };
+            Ok((
+                acquire(base.join("session.lock"))?,
+                acquire(file("audio.lock"))?,
+            ))
+        };
+        Self {
+            panel: Panel {
+                standalone: true,
+                ..Default::default()
+            },
+            locks: lock(),
+        }
+    }
+}
+impl eframe::App for Manager {
+    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        egui::CentralPanel::default().show(ui,|ui|{
+            ui.heading("MicMixer version manager");
+            if let Err(e)=&self.locks{ui.label(e);return}
+            ui.label("Choose a developer build here, then close the manager and use your normal MicMixer shortcut.");
+            self.panel.tick(ui);
+            egui::ScrollArea::vertical().show(ui,|ui|self.panel.show(ui,&mut None,false));
+        });
     }
 }

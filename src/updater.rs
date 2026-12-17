@@ -410,13 +410,45 @@ pub fn fetch_versions(dev: bool) -> Result<Vec<Version>, String> {
     Ok(out)
 }
 
+// Only explicit DEV selections can move backwards. The stable launcher requires
+// a development version newer than its own version.
+pub fn selectable(running: &str, candidate: &str) -> bool {
+    channel(candidate, true)
+        && newer(candidate, "0.9.5")
+        && candidate != running
+        && (channel(running, true) || newer(candidate, running))
+}
+pub fn restore_manager(v: &Version) -> Result<(), String> {
+    if v.version != VERSION || !channel(VERSION, true) {
+        return Err("Invalid manager version".into());
+    }
+    let expected = v
+        .asset
+        .digest
+        .as_deref()
+        .ok_or("Missing release checksum")?;
+    if digest(&crate::developer::binary(VERSION))? != expected {
+        return Err(
+            "Cached manager failed verification. Check developer updates in the older build."
+                .into(),
+        );
+    }
+    crate::developer::activate(VERSION, expected)
+}
 pub fn stage(v: &Version) -> Result<(), String> {
-    if !channel(&v.version, true) || !newer(&v.version, VERSION) {
+    if !selectable(VERSION, &v.version) {
         return Err("Invalid developer version".into());
     }
     let path = crate::developer::binary(&v.version);
-    download_and_replace(&agent(), &v.asset, &path)?;
-    crate::developer::activate(&v.version, v.asset.digest.as_deref().unwrap())
+    let expected = v
+        .asset
+        .digest
+        .as_deref()
+        .ok_or("Missing release checksum")?;
+    if digest(&path).as_deref() != Ok(expected) {
+        download_and_replace(&agent(), &v.asset, &path)?;
+    }
+    crate::developer::activate(&v.version, expected)
 }
 
 pub fn digest(path: &std::path::Path) -> Result<String, String> {
@@ -537,4 +569,46 @@ mod tests {
         assert!(rel("0.9.6", true, REPO).candidate(true).is_none());
         assert!(rel("0.9.6", false, "other/repo").candidate(false).is_none());
     }
+}
+
+#[test]
+fn explicit_developer_selection() {
+    let latest = "0.9.6-dev.7";
+    assert!(selectable(latest, "0.9.6-dev.1"));
+    assert!(selectable(latest, "0.9.6-dev.10"));
+    for bad in [
+        latest,
+        "0.9.6",
+        "0.9.5-dev.9",
+        "../dev.1",
+        "0.9.6-beta.3",
+        "0.9.6-dev.1+local",
+    ] {
+        assert!(!selectable(latest, bad));
+    }
+    assert!(!selectable("0.9.7", latest));
+}
+
+#[test]
+fn developer_update_policy() {
+    use crate::developer::{Preferences, auto_target};
+    let build = Version {
+        version: "0.9.6-dev.7".into(),
+        date: String::new(),
+        asset: Asset {
+            size: 0,
+            digest: None,
+            name: String::new(),
+            browser_download_url: String::new(),
+        },
+    };
+    let list = [build];
+    let mut prefs = Preferences::default();
+    assert!(auto_target(&prefs, true, "0.9.6-dev.6", &list).is_none());
+    prefs.auto = true;
+    assert!(auto_target(&prefs, true, "0.9.6-dev.6", &list).is_some());
+    assert!(auto_target(&prefs, false, "0.9.6-dev.6", &list).is_none());
+    assert!(auto_target(&prefs, true, "0.9.6-dev.8", &list).is_none());
+    prefs.pin = true;
+    assert!(auto_target(&prefs, true, "0.9.6-dev.6", &list).is_none());
 }
