@@ -1,0 +1,33 @@
+name: Publish tested MicMixer dev.7
+on:
+  push:
+    branches: [publish/0.9.6-dev.7]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  prerelease:
+    runs-on: ubuntu-24.04
+    if: github.repository == 'Zachsquach56/micmixer'
+    steps:
+      - name: Verify tested binaries and publish only the developer prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          sha=2b667914fabc75dff9e3c61a137eb736647659770d75bb9a823fd3d96abc1aea
+          test "$(gh api repos/$GH_REPO/actions/runs/49989333880 --jq '.head_sha+" "+.conclusion')" = "$sha success"
+          test "$(gh api repos/$GH_REPO/releases/latest --jq .tag_name)" = v0.9.5
+          fetch() {
+            gh api repos/$GH_REPO/actions/artifacts/$1/zip > "$1.zip"
+            echo "$2  $1.zip" | sha256sum -c -
+            unzip -q "$1.zip" -d "$1"
+            (cd "$1"; sha256sum -c SHA256SUMS; test "$(cat VERSION)" = 0.9.6-dev.7)
+            cp "$1/candidate.$3" "$4"
+          }
+          fetch 17086728517 52a5b2134ff4af0c4f09c110aa15a190cd923f6d7f5afc09e697db66dc7147e0 AppImage MicMixer-x86_64.AppImage
+          fetch 17086718651 36ed390601824964a4e3b46f2aba26aedb09293c940ee3d338e6756a8c8a63a7 exe MicMixer-Windows-x64.exe
+          sha256sum MicMixer-* | tee SHA256SUMS
+          cp 17086728517/CHECKLIST.md CHECKLIST.md
+          gh release create v0.9.6-dev.7 --target "$sha" --prerelease --latest=false --title 'MicMixer 0.9.6-dev.7' --notes 'Developer version management. Choose any compatible prerelease, confirm downgrades, pin your build and open the matching notes or checklist. Automatic installation is off by default. Before downgrading, copy the manager path in Settings. Close the mixer and open that file directly to pick another build, or use Check developer updates in an older build to return to the newest version. Older versions share developer settings and may reset newer options. Experimental Windows and Linux build. Install through 0.9.5 Settings & About → Developer Mode → Check developer updates. The stable launcher is required. Look for the orange DEV badge and the Diagnostics page. [Hardware test checklist](https://github.com/Zachsquach56/micmixer/blob/2b667914fabc75dff9e3c61a137eb736647659770d75bb9a823fd3d96abc1aea/docs/testing/0.9.6-dev.7.md).' MicMixer-* SHA256SUMS CHECKLIST.md
