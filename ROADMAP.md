@@ -178,14 +178,33 @@ This is a late milestone label. Use a compatible three-part version and prerelea
 
 ## Platform expansion
 
-**Proposal for 1.0** — Keep Windows and Mint as the two required test platforms. Try the same x86-64 AppImage on Debian, Fedora and Arch before freezing 1.0. List each tested distribution and desktop separately. Until someone verifies the full audio path, label it experimental. No new platform has passed testing through this planning exercise.
+**1.0 targets** — Windows and Linux Mint remain the primary platforms. Aim for official support on Debian stable, Ubuntu LTS and Fedora Workstation. Keep Arch Linux experimental and last in line for official support because its rolling updates require frequent retesting. macOS is a distant aspiration with no scheduled port.
 
-| Target | Estimated effort | First experiment and ongoing maintenance |
-|---|---|---|
-| Debian stable | Low to moderate | Try a clean installation on the oldest Debian version we intend to support. Check glibc, AppImage mounting, sound utilities and desktop integration. Repeat on major upgrades. Test Debian directly even if Mint passes. |
-| Fedora Workstation | Moderate | Start with stock GNOME, Wayland and PipeWire’s PulseAudio service. Check device visibility, lock detection, shortcuts and browser control. Repeat for each supported Fedora release. |
-| Arch Linux | Moderate initially, recurring | Test an up-to-date desktop with PipeWire and the PulseAudio compatibility service. Date every result and repeat after major audio stack or desktop updates. |
-| macOS | High initially and ongoing | Before 1.0, scope a small audio prototype. Schedule an experimental port after 1.0 only if the prototype, hardware access and distribution costs are acceptable. |
+- **Official** means the named configuration passes release checks including physical audio validation and receives ongoing maintenance.
+- **Experimental** means coverage is limited or compatibility may change. Report the exact configuration and limitations. A target earns official status only after review.
+
+### Platform work by release
+
+| Milestone | Planned work alongside the main feature schedule |
+|---|---|
+| 0.9.6 | Establish repeatable audio diagnostics and recovery tests on Windows and Mint. |
+| 0.9.7 | Check the same x86-64 AppImage on Debian, Ubuntu, Fedora and Arch. Identify missing dependencies and audio or desktop differences. |
+| 0.9.8 | Automate clean VM checks for Debian stable, Ubuntu LTS, Fedora Workstation and a dated Arch installation. Keep Mint as the Linux baseline. |
+| 0.9.9 | Fix compatibility issues and recruit hardware testers. Retest Arch after major desktop or audio updates. |
+| 1.0 | Publish the exact supported versions, tier, limitations and workarounds for each system. Keep unverified targets outside official support. |
+| 1.1 | Consider native Linux packages where they simplify installation enough to justify maintenance. |
+| 1.2 | Revisit whether a Mac feasibility study is worthwhile only if resources and hardware become available. |
+| 1.2.5 and beyond | Consider Mac distribution only after a successful prototype and a separate decision on ongoing support. No delivery date is promised. |
+
+### Reporting automated tests
+
+Publish one row per environment and check in the release checklist. Link it from release notes. Use actual values captured during the run. Debian, Ubuntu and Mint share packages but can differ in kernel, desktop and audio defaults. Test them separately. A result for Arch also applies only to the named setup.
+
+| Build and date | Environment | Guest system | Desktop and audio | Check and outcome |
+|---|---|---|---|---|
+| Version, commit, UTC date | VM product and version, or physical hardware or container | Distribution, exact release, edition, architecture and kernel | Desktop version, X11 or Wayland, audio server version and devices | Action, expected and observed output, Pass / Partial / Fail / Not run, log link |
+
+Use “Confirmed working in VirtualBox” only for the specific checks that passed there. Include the VirtualBox version and guest OS version. Name the actual runner if different. For Arch record the installation image date, last full upgrade date and relevant package versions. Label simulated audio separately from real headset tests. Launching the app alone establishes only that it launched.
 
 ### Linux validation plan
 
@@ -194,7 +213,9 @@ This is a late milestone label. Use a compatible three-part version and prerelea
 3. Ask a tester on each target desktop to repeat with a physical headset, unplug and reconnect, suspend and resume, switch channels and restore stable. Record distro release, desktop, session type, audio server, package version and results in the build checklist. Distinguish ALSA-only discovery problems from missing output across all consumers.
 4. Prefer one downloadable build while it passes. Consider native Debian, RPM or Arch packages only if installation friction warrants maintaining them. Give the package manager control of upgrades for managed installations.
 
-### macOS feasibility test
+### macOS · deferred indefinitely
+
+No Mac engineering is scheduled. If the project reopens this question, use the following criteria.
 
 Reuse the Rust interface and profile logic where possible. First prove that one selected app and a microphone can reach a virtual input seen by a second app without feedback. Evaluate [Core Audio process taps](https://developer.apple.com/documentation/coreaudio/capturing-system-audio-with-core-audio-taps) on macOS 14.2 or later and a user-installed virtual device such as BlackHole. Independent local app volume needs its own proof. A bundled virtual audio driver would add installation, cleanup and compatibility work.
 
@@ -252,12 +273,12 @@ Keep open questions here until there is a decision. When resolving one, record t
 | Q02 | Open · dashboard | Should a failed test publish a public GitHub issue automatically? | Recommended default is an internal report with duplicate grouping and review before publication. Decide what qualifies, who can publish and how screenshots are redacted. |
 | Q03 | Open · dashboard | Can private cross-device storage, screenshots and on-request read access operate at zero cost? | Confirm hosting, access rules, retention, backup and free limits before deployment. |
 | Q04 | Open · before 1.0 | Which advanced monitor, shortcut, theme and browser features are required for release? | Decide from hardware results, usability and maintenance cost. Keep uncertain research out of the critical path. |
-| Q05 | Open · before 1.0 | Which additional operating systems can we support? | Use the [platform trials](#platform-expansion) to decide individually. Record hardware coverage, maintainers and costs before committing. |
+| Q05 | Targets agreed · review before 1.0 | Which additional operating systems can we support? | Use the [platform trials](#platform-expansion) to decide individually. Record hardware coverage, maintainers and costs before committing. |
 
 ## How to maintain this document
 
 - [ ] Before tagging, include the updated ROADMAP.md in the release branch and review the build entry below against the changes since the previous version.
-- [ ] Record new requests, unanswered questions, decisions and changed priorities. Assign each a target or a reason for deferral. Mark untested platforms explicitly.
+- [ ] Record new requests, unanswered questions, decisions and changed priorities. Assign each a target or a reason for deferral. Mark untested platforms explicitly. Follow [the environment reporting format](#reporting-automated-tests) for each automated run.
 - [ ] Link the build checklist, the living roadmap on develop and a permanent copy at the release commit in every release description.
 - [ ] After publication, verify the links, update the current version table and reconcile the release record on develop. Preserve previous entries and add dated corrections when needed.
 
