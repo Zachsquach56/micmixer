@@ -1,0 +1,21 @@
+name: Attach dev.7 master checklist
+on:
+  push:
+    branches: [publish/dev7-checklist]
+permissions:
+  contents: write
+jobs:
+  checklist:
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          test "$(gh release view v0.9.6-dev.7 --json id --jq .id)" != ""
+          gh api "repos/$GH_REPO/contents/MASTER-CHECKLIST.md?ref=$GITHUB_SHA" --jq .content | base64 -d > MASTER-CHECKLIST.md
+          echo "2e7ff559ceb21cd36c4c783dcca91e1f5a1d74d68007946bb707e1ad84fbb32e  MASTER-CHECKLIST.md" | sha256sum -c -
+          gh api "repos/$GH_REPO/contents/MicMixer-dev7-checklist.html?ref=$GITHUB_SHA" --jq .content | base64 -d > MicMixer-dev7-checklist.html
+          echo "d6b9e96324b84d6a3816895d4ea01f1df425007f674675f5c3779b4fb19a8155  MicMixer-dev7-checklist.html" | sha256sum -c -
+          gh release upload v0.9.6-dev.7 MASTER-CHECKLIST.md MicMixer-dev7-checklist.html
