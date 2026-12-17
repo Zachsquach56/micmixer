@@ -1,7 +1,7 @@
 # MicMixer
 
 *Previously called Tab and App Mixer. Stable 0.9.5 keeps its original name and shortcuts.*
-**0.9.6-dev.1 test build** — Download the Windows or Linux test artifact from GitHub Actions. Extract the whole folder and follow README.txt. See Diagnostics for audio, browser connections, CPU and memory. The bundled 0.9.5 launcher uses a separate test profile.
+[Release history and living roadmap](ROADMAP.md) · [0.9.6-dev.7 prerelease](https://github.com/Zachsquach56/micmixer/releases/tag/v0.9.6-dev.7) · [Master test checklist](docs/testing/0.9.6-dev.7.md)
 
 
 Per-app volume mixer with a microphone control and a virtual mic for calls.

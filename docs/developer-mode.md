@@ -29,6 +29,8 @@ Use GitHub prereleases with distinct tags and assets, and exclude them from stab
 
 ## Release procedure
 
+Every developer build, stable release and hotfix requires an updated [roadmap](../ROADMAP.md#how-to-maintain-this-document) before tagging. Include the living and version-specific links in the release notes.
+
 Pushes to develop build test artifacts using packaging/test/VERSION without publishing. Advance that file for the next development build. Use the Release workflow on develop
 with channel developer and a version such as 0.9.6-dev.1, with a base higher than stable.
 Only the disposable build checkout is versioned. The prerelease supplies a Windows executable
