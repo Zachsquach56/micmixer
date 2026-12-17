@@ -1,6 +1,6 @@
 # MicMixer 0.9.6 · Hardware test builds
 
-Start with the first build you have yet to test. Each build includes the earlier changes. Testing in order makes it easier to find the first version with a problem.
+**[Start with the dev.7 master checklist](0.9.6-dev.7.md)** to check features from dev.1 through dev.7 in one pass. For a regression, use the individual sheets below to narrow down when it began.
 
 ## Choose a version through the installed app
 
