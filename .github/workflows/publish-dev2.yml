@@ -1,0 +1,33 @@
+name: Publish tested MicMixer dev.2
+on:
+  push:
+    branches: [publish/0.9.6-dev.2]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  prerelease:
+    runs-on: ubuntu-24.04
+    if: github.repository == 'Zachsquach56/micmixer'
+    steps:
+      - name: Verify tested binaries and publish only the developer prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          sha=5ba7395a435eefb5d1552bfb3233fac8c53464baf9a016e9179c8878ee505e9b
+          test "$(gh api repos/$GH_REPO/actions/runs/49860787224 --jq '.head_sha+" "+.conclusion')" = "$sha success"
+          test "$(gh api repos/$GH_REPO/releases/latest --jq .tag_name)" = v0.9.5
+          fetch() {
+            gh api repos/$GH_REPO/actions/artifacts/$1/zip > "$1.zip"
+            echo "$2  $1.zip" | sha256sum -c -
+            unzip -q "$1.zip" -d "$1"
+            (cd "$1"; sha256sum -c SHA256SUMS; test "$(cat VERSION)" = 0.9.6-dev.2)
+            cp "$1/candidate.$3" "$4"
+          }
+          fetch 17028359399 c572fb02ee32044d698d6ee1e65b0e10edc1641c9fcb8586c0658102722cba24 AppImage MicMixer-x86_64.AppImage
+          fetch 17030198363 acdce2ca63617706ca2741d9e26cf2d0e1c4166aec777f08199c99af39a8692e exe MicMixer-Windows-x64.exe
+          sha256sum MicMixer-* | tee SHA256SUMS
+          cp 17030198363/CHECKLIST.md CHECKLIST.md
+          gh release create v0.9.6-dev.2 --target "$sha" --prerelease --latest=false --title 'MicMixer 0.9.6-dev.2' --notes 'Recording, test tone and browser tab focus. Experimental Windows and Linux build. Install through 0.9.5 Settings & About → Developer Mode → Check developer updates. The stable launcher is required. Look for the orange DEV badge and the Diagnostics page. [Hardware test checklist](https://github.com/Zachsquach56/micmixer/blob/5ba7395a435eefb5d1552bfb3233fac8c53464baf9a016e9179c8878ee505e9b/docs/testing/0.9.6-dev.2.md).' MicMixer-* SHA256SUMS CHECKLIST.md
