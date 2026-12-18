@@ -81,17 +81,25 @@ pub fn row(ui: &mut eframe::egui::Ui, key: &str, label: &str) -> Option<Level> {
         if v.pct > 100. {
             v.pct = (v.pct / 10.).floor() * 10.;
         }
+        // Below 100% "+10" is an ordinary step that stops at 100% (it used to offer 110% straight
+        // away, about 10x louder from 10%). Every step above 100% asks first.
         if old.pct < 150. {
-            let next = old.pct.max(100.) + 10.;
-            ui.menu_button("+10", |ui| {
-                ui.label(format!(
-                    "Boost {label} to {next:.0}%? Loud audio can distort and damage hearing."
-                ));
-                if ui.button("Confirm boost").clicked() {
+            let (next, boost) = plus_ten(old.pct);
+            if !boost {
+                if ui.button("+10").clicked() {
                     v.pct = next;
-                    ui.close()
                 }
-            });
+            } else {
+                ui.menu_button("+10", |ui| {
+                    ui.label(format!(
+                        "Boost {label} to {next:.0}%? Loud audio can distort and damage hearing."
+                    ));
+                    if ui.button("Confirm boost").clicked() {
+                        v.pct = next;
+                        ui.close()
+                    }
+                });
+            }
         }
         if old.pct > 100. && ui.button("−10").clicked() {
             v.pct = (old.pct - 10.).max(100.);
@@ -110,6 +118,17 @@ pub fn row(ui: &mut eframe::egui::Ui, key: &str, label: &str) -> Option<Level> {
     }
     BUS.lock().unwrap().values.insert(key.into(), v);
     Some(v)
+}
+/// The level "+10" moves to from `pct`, and whether that step needs a boost confirmation.
+pub fn plus_ten(pct: f32) -> (f32, bool) {
+    if pct < 100. { ((pct + 10.).min(100.), false) } else { ((pct + 10.).min(150.), true) }
+}
+#[test]
+fn plus_ten_below_100_never_boosts() {
+    assert_eq!(plus_ten(10.), (20., false));
+    assert_eq!(plus_ten(95.), (100., false));
+    assert_eq!(plus_ten(100.), (110., true));
+    assert_eq!(plus_ten(140.), (150., true));
 }
 #[test]
 fn separate_sends() {

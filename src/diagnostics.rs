@@ -130,10 +130,7 @@ impl Dashboard {
             } else {
                 "Disconnected".into()
             };
-            let mic = s
-                .mic()
-                .map(|m| if m.muted { "Muted" } else { "Connected" })
-                .unwrap_or("Unavailable");
+            let mic = mic_status(&s);
             let state = if !s.vmic.enabled {
                 "Off"
             } else if !s.connected {
@@ -262,4 +259,35 @@ mod tests {
         assert!(s.resident.unwrap() > 0 && s.peak.unwrap() > 0);
         assert_eq!(memory(Some(1536)), "1.5 MiB");
     }
+}
+
+/// Status of the physical mic for Diagnostics. When the mic chosen in the Mixer is unplugged, MicMixer
+/// falls back to another input; say so instead of reporting only the fallback's state
+/// (an unplugged headset used to show as "Muted" when the fallback happened to be muted).
+fn mic_status(s: &crate::model::Shared) -> &'static str {
+    let chosen_missing = s
+        .preferred_mic
+        .as_ref()
+        .is_some_and(|p| !s.sources.iter().any(|x| x.name == *p));
+    match (chosen_missing, s.mic()) {
+        (true, Some(m)) if m.muted => "Chosen mic unplugged · using another input (muted)",
+        (true, Some(_)) => "Chosen mic unplugged · using another input",
+        (true, None) => "Chosen mic unplugged",
+        (false, Some(m)) if m.muted => "Muted",
+        (false, Some(_)) => "Connected",
+        (false, None) => "Unavailable",
+    }
+}
+#[test]
+fn unplugged_chosen_mic_is_reported() {
+    let src = |name: &str, muted| crate::model::SourceEntry { name: name.into(), description: String::new(), channels: 2, volume: 1., muted };
+    let mut s = crate::model::Shared::default();
+    s.sources = vec![src("builtin", true)];
+    s.mic_name = "builtin".into();
+    assert_eq!(mic_status(&s), "Muted");
+    s.preferred_mic = Some("headset".into());
+    assert_eq!(mic_status(&s), "Chosen mic unplugged · using another input (muted)");
+    s.sources.push(src("headset", false));
+    s.mic_name = "headset".into();
+    assert_eq!(mic_status(&s), "Connected");
 }

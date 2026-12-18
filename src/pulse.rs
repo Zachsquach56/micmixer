@@ -94,9 +94,38 @@ impl Drop for Meter {
     fn drop(&mut self) {
         if let Ok(mut s) = self.stream.try_borrow_mut() {
             s.set_read_callback(None);
-            let _ = s.disconnect();
+            // A stream the server hasn't confirmed yet can't be disconnected; it would stay on the
+            // device after we let go of it (the extra "micmixer_send" streams on the mic). Keep it
+            // until it is ready, then close it (see reap_unfinished_streams).
+            if s.get_state() == StreamState::Creating {
+                UNFINISHED.with(|u| u.borrow_mut().push(self.stream.clone()));
+            } else {
+                let _ = s.disconnect();
+            }
         }
     }
+}
+
+thread_local! {
+    /// Streams dropped while still being created, waiting to be closed once the server confirms them.
+    static UNFINISHED: RefCell<Vec<Rc<RefCell<Stream>>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Closes streams that were dropped before the server finished creating them.
+fn reap_unfinished_streams() {
+    UNFINISHED.with(|u| {
+        u.borrow_mut().retain(|st| {
+            let Ok(mut s) = st.try_borrow_mut() else { return true };
+            match s.get_state() {
+                StreamState::Creating => true,
+                StreamState::Ready => {
+                    let _ = s.disconnect();
+                    false
+                }
+                _ => false,
+            }
+        })
+    });
 }
 
 #[derive(Default)]
@@ -263,6 +292,7 @@ fn session(shared: &Arc<Mutex<Shared>>, rx: &Receiver<Cmd>, repaint: impl Fn() +
             _ => {}
         }
         feed_tabs(&ctx, shared, &inner);
+        reap_unfinished_streams();
         // Window shown/hidden: pause or resume the level meters.
         let hidden = shared.lock().unwrap().ui_hidden();
         if hidden != meters_paused {
